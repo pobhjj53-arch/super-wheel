@@ -1,0 +1,22 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="wheel_settings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/wheel_settings">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.superwheel.app"
+            android:targetClass="com.superwheel.app.ui.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_wheel"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/launch_wheel">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.superwheel.app"
+            android:targetClass="com.superwheel.app.wheel.TransparentWheelActivity" />
+    </shortcut>
+</shortcuts>

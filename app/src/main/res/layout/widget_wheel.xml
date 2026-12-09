@@ -1,0 +1,8 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/wheel_widget_target"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:contentDescription="@string/open_wheel">
+    <ImageView android:layout_width="48dp" android:layout_height="48dp"
+        android:layout_gravity="center" android:src="@drawable/ic_brand"
+        android:importantForAccessibility="no" />
+</FrameLayout>

@@ -1,0 +1,119 @@
+package com.superwheel.app.wheel
+
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.sin
+
+data class Point(val x: Float, val y: Float)
+
+data class Bounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val width get() = (right - left).coerceAtLeast(0f)
+    val height get() = (bottom - top).coerceAtLeast(0f)
+    operator fun contains(point: Point): Boolean =
+        point.x in left..right && point.y in top..bottom
+
+    fun outset(amount: Float) = Bounds(left - amount, top - amount, right + amount, bottom + amount)
+}
+
+data class WheelCapsuleTarget(val button: Bounds, val hitArea: Bounds) {
+    fun hits(point: Point) = point in hitArea
+}
+
+data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Float = .405f) {
+    val innerRadius get() = radius * hubRatio
+
+    fun contains(point: Point): Boolean =
+        radius > 0f && hypot(point.x - center.x, point.y - center.y) <= radius
+
+    fun sectorAt(point: Point, count: Int, limitToWheel: Boolean): Int? {
+        if (radius <= 0f || count <= 0) return null
+        val dx = point.x - center.x
+        val dy = point.y - center.y
+        val distance = hypot(dx, dy)
+        if (distance < innerRadius || (limitToWheel && distance > radius)) return null
+        val angle = atan2(dx.toDouble(), -dy.toDouble()) * 180 / PI
+        val slice = 360.0 / count
+        return floor(((angle + slice / 2 + 360) % 360) / slice).toInt()
+    }
+
+    fun pointAt(index: Int, count: Int, distance: Float): Point {
+        val angle = index * 2.0 * PI / count
+        return Point(
+            center.x + (sin(angle) * distance).toFloat(),
+            center.y - (cos(angle) * distance).toFloat()
+        )
+    }
+
+    /**
+     * Places the settings capsule above the wheel's outer glow (just below status bar / safe top),
+     * falling back below the wheel only on cramped viewports where above does not fit.
+     */
+    fun settingsTarget(safe: Bounds, density: Float): WheelCapsuleTarget? {
+        val hitHalfWidth = (CAPSULE_WIDTH / 2 + CAPSULE_TOUCH_PADDING) * density
+        val hitHalfHeight = (CAPSULE_HEIGHT / 2 + CAPSULE_TOUCH_PADDING) * density
+        if (radius <= 0f || safe.width < 2 * hitHalfWidth) return null
+        val visualRadius = radius * (1 + GLOW_OUTSET_RATIO)
+        val top = center.y - visualRadius
+        val bottom = center.y + visualRadius
+        val clear = hitHalfHeight + CAPSULE_GAP * density
+        val margin = CAPSULE_EDGE_MARGIN * density
+        val above = top - clear
+        val below = bottom + clear
+        val x = (safe.left + safe.right) / 2
+        val y = when {
+            above - hitHalfHeight >= safe.top + margin -> above
+            below + hitHalfHeight <= safe.bottom - margin -> below
+            else -> return null
+        }
+        val halfWidth = CAPSULE_WIDTH / 2 * density
+        val halfHeight = CAPSULE_HEIGHT / 2 * density
+        val button = Bounds(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight)
+        return WheelCapsuleTarget(button, button.outset(CAPSULE_TOUCH_PADDING * density))
+    }
+
+    companion object {
+        private const val GLOW_OUTSET_RATIO = .14f
+        private const val CAPSULE_WIDTH = 88f
+        private const val CAPSULE_HEIGHT = 36f
+        private const val CAPSULE_TOUCH_PADDING = 16f
+        private const val CAPSULE_GAP = 10f
+        private const val CAPSULE_EDGE_MARGIN = 6f
+
+        fun fitForSettings(anchor: Point, safe: Bounds, radius: Float, density: Float): WheelGeometry {
+            val first = fitWithGlow(anchor, safe, radius, 13 * density)
+            if (first.settingsTarget(safe, density) != null) return first
+            val above = anchor.y >= (safe.top + safe.bottom) / 2
+            val reserve = (CAPSULE_HEIGHT + CAPSULE_TOUCH_PADDING * 2 + CAPSULE_GAP + CAPSULE_EDGE_MARGIN + 2) * density
+            if (safe.height <= reserve + 26 * density) return first
+            val inset = if (above) {
+                safe.copy(top = safe.top + reserve)
+            } else {
+                safe.copy(bottom = safe.bottom - reserve)
+            }
+            return fitWithGlow(anchor, inset, radius, 13 * density)
+        }
+
+        fun fitWithGlow(anchor: Point, bounds: Bounds, radius: Float, minPadding: Float, hubRatio: Float = .405f): WheelGeometry {
+            val maxRadius = min(bounds.width, bounds.height) / (2f * (1 + GLOW_OUTSET_RATIO))
+            val requested = radius.coerceAtMost(maxRadius)
+            return fit(anchor, bounds, requested, maxOf(minPadding, requested * GLOW_OUTSET_RATIO), hubRatio)
+        }
+
+        fun fit(anchor: Point, bounds: Bounds, radius: Float, padding: Float, hubRatio: Float = .405f): WheelGeometry {
+            val maxRadius = (min(bounds.width, bounds.height) / 2f - padding).coerceAtLeast(0f)
+            val actual = radius.coerceIn(0f, maxRadius)
+            val inset = actual + padding
+            fun constrain(value: Float, start: Float, end: Float): Float =
+                if (end - start < 2 * inset) (start + end) / 2 else value.coerceIn(start + inset, end - inset)
+            return WheelGeometry(
+                Point(constrain(anchor.x, bounds.left, bounds.right), constrain(anchor.y, bounds.top, bounds.bottom)),
+                actual,
+                hubRatio
+            )
+        }
+    }
+}

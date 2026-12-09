@@ -1,0 +1,731 @@
+package com.superwheel.app.ui
+
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.superwheel.app.BuildConfig
+import com.superwheel.app.R
+import com.superwheel.app.data.AppCatalog
+import com.superwheel.app.data.InstalledApp
+import com.superwheel.app.data.WheelConfig
+import com.superwheel.app.data.WheelPreferences
+import com.superwheel.app.data.WheelStyle
+import com.superwheel.app.data.slotCounts
+import com.superwheel.app.data.update.UpdateManager
+import com.superwheel.app.wheel.WheelOverlayView
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+internal val Paper = Color(0xFFF5F8F6)
+internal val Sheet = Color(0xFFFCFDFB)
+internal val Ink = Color(0xFF112823)
+internal val MutedInk = Color(0xFF465B54)
+internal val Mint = Color(0xFFDEF2EC)
+internal val Accent = Color(0xFF007965)
+internal val Divider = Color(0xFFD6E1DC)
+internal val Well = Color(0xFFEBF0ED)
+internal val ErrorInk = Color(0xFFAA3C30)
+internal val MintSelection = Color(0xFFC6EEDD)
+internal val Corner = RoundedCornerShape(16.dp)
+
+private val scheme = lightColorScheme(
+    primary = Accent, onPrimary = Color.White, primaryContainer = Mint, onPrimaryContainer = Ink,
+    secondary = Accent, onSecondary = Color.White, secondaryContainer = Mint, onSecondaryContainer = Ink,
+    background = Paper, onBackground = Ink, surface = Sheet, onSurface = Ink,
+    surfaceVariant = Well, onSurfaceVariant = MutedInk, surfaceContainerHighest = Color(0xFFDCE8E3),
+    outline = Color(0xFF82968E), outlineVariant = Divider, error = ErrorInk
+)
+
+@Composable
+internal fun SuperWheelTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = scheme, content = content)
+}
+
+@Composable
+internal fun WheelSettingsScreen(
+    config: WheelConfig,
+    apps: AppCatalog,
+    preferences: WheelPreferences,
+    updateState: UpdateUiState,
+    onTry: () -> Unit,
+    onOpenPicker: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onDismissUpdateDialog: () -> Unit,
+    onStartDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onGrantInstallPermission: () -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var chosen by rememberSaveable { mutableIntStateOf(1) }
+    var showPicker by rememberSaveable { mutableStateOf(false) }
+    var localOpacity by remember(config.opacity) { mutableFloatStateOf(config.opacity.toFloat()) }
+    var localSize by remember(config.size) { mutableFloatStateOf(config.size.toFloat()) }
+    val active = chosen.coerceIn(0, config.count - 1)
+    val currentApp = config.packages.getOrNull(active)?.let(apps.byPackage::get)
+    LaunchedEffect(config.count) { chosen = active }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = Paper) {
+        Box(contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier
+                    .widthIn(max = 580.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 14.dp, bottom = 28.dp)
+            ) {
+                TopHeader(
+                    hasUpdate = updateState.availableRelease != null,
+                    onTry = onTry,
+                    onVersionClick = onOpenUpdateDialog
+                )
+
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Text(
+                        "轮盘预览",
+                        Modifier.semantics { heading() },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp
+                    )
+                    Text(
+                        "${config.count} 格 · ${config.style.title}",
+                        color = MutedInk,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                BoxWithConstraints(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val available = maxWidth.coerceAtMost(350.dp)
+                    val targetDiameter = available * (.79f + (localSize - 60f) * .00525f)
+                    val animatedDiameter by animateDpAsState(
+                        targetValue = targetDiameter,
+                        animationSpec = tween(durationMillis = 160),
+                        label = "wheelPreviewDiameter"
+                    )
+                    AndroidView(
+                        factory = { WheelOverlayView(it, preview = true) },
+                        modifier = Modifier.width(animatedDiameter).aspectRatio(1f),
+                        update = { wheel ->
+                            wheel.bind(
+                                config.copy(
+                                    opacity = localOpacity.roundToInt(),
+                                    size = localSize.roundToInt()
+                                ),
+                                apps
+                            )
+                            wheel.aim(active)
+                            wheel.onSector = {
+                                if (it == active) {
+                                    onOpenPicker()
+                                    showPicker = true
+                                } else {
+                                    chosen = it
+                                }
+                            }
+                        }
+                    )
+                }
+
+                SlotAction(currentApp) {
+                    onOpenPicker()
+                    showPicker = true
+                }
+
+                Spacer(Modifier.height(18.dp))
+                SectionHeader("外观与布局")
+                SettingsCard {
+                    CountRow(config.count) { scope.launch { preferences.setCount(it) } }
+                    Rule()
+                    StyleRow(config.style) { scope.launch { preferences.setStyle(it) } }
+                    Rule()
+                    SliderRow("轮盘透明度", localOpacity, 30f..95f, { localOpacity = it }) {
+                        scope.launch { preferences.setOpacity(localOpacity.roundToInt()) }
+                    }
+                    Rule()
+                    SliderRow("轮盘尺寸", localSize, 60f..100f, { localSize = it }) {
+                        scope.launch { preferences.setSize(localSize.roundToInt()) }
+                    }
+                    Rule()
+                    SettingSwitch("显示应用名称", null, config.labels) {
+                        scope.launch { preferences.setLabels(it) }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                SectionHeader("入口与交互")
+                SettingsCard {
+                    TapBehaviorRow(config.tapOpensWheel) { tapOpensWheel ->
+                        scope.launch { preferences.setTapOpensWheel(tapOpensWheel) }
+                    }
+                    Rule()
+                    Column(Modifier.padding(vertical = 10.dp)) {
+                        Label("免权限原生快捷入口")
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "长按桌面「超级轮盘」图标可直达「轮盘设置」或「启动轮盘」；也可添加 1×1 桌面微件或控制中心磁贴，零悬浮窗、零后台常驻。",
+                            color = MutedInk,
+                            style = MaterialTheme.typography.bodySmall,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                SectionHeader("关于与在线更新")
+                SettingsCard {
+                    InfoRow("当前版本", "v${BuildConfig.VERSION_NAME}")
+                    Rule()
+                    LinkRow(
+                        title = "GitHub 开源仓库",
+                        detail = "${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
+                        onClick = { onOpenUrl(UpdateManager.REPOSITORY_URL) }
+                    )
+                    Rule()
+                    UpdateCheckRow(
+                        updateState = updateState,
+                        onClick = {
+                            if (updateState.availableRelease != null) onOpenUpdateDialog() else onCheckUpdate()
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showPicker) {
+        AppPickerSheet(
+            catalog = apps,
+            selected = config.packages.getOrNull(active),
+            onDismiss = { showPicker = false },
+            onPick = { pkg ->
+                scope.launch { preferences.setSlot(active, pkg) }
+                showPicker = false
+            }
+        )
+    }
+
+    val release = updateState.availableRelease
+    if (updateState.showDialog && release != null) {
+        UpdateDialog(
+            release = release,
+            updateState = updateState,
+            onDismiss = onDismissUpdateDialog,
+            onUpdateNow = onStartDownload,
+            onCancelDownload = onCancelDownload,
+            onGrantPermission = onGrantInstallPermission,
+            onOpenGithub = { onOpenUrl(release.htmlUrl.ifBlank { UpdateManager.REPOSITORY_URL }) }
+        )
+    }
+}
+
+@Composable
+private fun TopHeader(
+    hasUpdate: Boolean,
+    onTry: () -> Unit,
+    onVersionClick: () -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(R.drawable.ic_brand), null, Modifier.size(44.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "超级轮盘",
+                    Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = if (hasUpdate) MintSelection else Well,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, if (hasUpdate) Accent else Divider),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onVersionClick)
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasUpdate) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Accent)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                        }
+                        Text(
+                            if (hasUpdate) "v${BuildConfig.VERSION_NAME} · 有新版" else "v${BuildConfig.VERSION_NAME}",
+                            color = if (hasUpdate) Accent else MutedInk,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+        TextButton(onClick = onTry, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("体验轮盘", fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    Text(
+        title,
+        Modifier
+            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .semantics { heading() },
+        color = MutedInk,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold
+    )
+}
+
+@Composable
+private fun SettingsCard(content: @Composable () -> Unit) {
+    Surface(color = Sheet, shape = Corner, border = BorderStroke(1.dp, Divider)) {
+        Column(Modifier.padding(horizontal = 14.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun TapBehaviorRow(tapOpensWheel: Boolean, onChange: (Boolean) -> Unit) {
+    Column(Modifier.padding(top = 10.dp, bottom = 10.dp)) {
+        Label("点击桌面图标行为")
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(CircleShape)
+                .background(Well)
+                .border(1.dp, Divider, CircleShape)
+                .selectableGroup()
+        ) {
+            val options = listOf(true to "直接展开轮盘", false to "打开设置页")
+            options.forEach { (value, title) ->
+                val selected = tapOpensWheel == value
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) Accent else Color.Transparent)
+                        .selectable(selected, role = Role.RadioButton) { onChange(value) }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        title,
+                        color = if (selected) Color.White else Ink,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (tapOpensWheel) {
+                "点击桌面图标即刻弹出液态玻璃轮盘，点击轮盘上方「设置」胶囊可回到本页。"
+            } else {
+                "点击桌面图标直接进入设置页，可通过长按快捷方式、桌面微件或下拉磁贴打开轮盘。"
+            },
+            color = MutedInk,
+            style = MaterialTheme.typography.bodySmall,
+            lineHeight = 18.sp
+        )
+    }
+}
+
+@Composable
+private fun UpdateCheckRow(updateState: UpdateUiState, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = !updateState.checking, role = Role.Button, onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Label("检查更新")
+            val subtitle = when {
+                updateState.checking -> "正在连接 GitHub Releases…"
+                updateState.availableRelease != null -> "发现新版本 ${updateState.availableRelease.tagName}，点击查看详情"
+                updateState.statusNotice != null -> updateState.statusNotice
+                else -> "从 GitHub Releases 检查最新版本"
+            }
+            Text(
+                subtitle,
+                color = if (updateState.availableRelease != null) Accent else MutedInk,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        when {
+            updateState.checking -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.2.dp,
+                    color = Accent
+                )
+            }
+            updateState.availableRelease != null -> {
+                Surface(color = MintSelection, shape = CircleShape, border = BorderStroke(1.dp, Accent)) {
+                    Text(
+                        "去更新",
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        color = Accent,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            else -> {
+                Glyph(Mark.CHEVRON, Ink, Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(title: String, value: String) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Label(title, Modifier.weight(1f))
+        Text(value, color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun SlotAction(app: InstalledApp?, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(Corner)
+            .background(Mint)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (app == null) Glyph(Mark.PLUS, Accent, Modifier.size(25.dp)) else AppIcon(app, 28.dp)
+        Spacer(Modifier.width(9.dp))
+        Text(
+            app?.label ?: "空槽位",
+            Modifier.weight(1f, fill = false),
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.height(16.dp).width(1.dp).background(Color(0xFF99B9AD)))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            if (app == null) "点击绑定应用" else "点击更换应用",
+            Modifier.weight(1.55f),
+            color = MutedInk,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Glyph(Mark.PENCIL, Accent, Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun CountRow(count: Int, change: (Int) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        if (maxWidth < 312.dp) {
+            Column {
+                Label("轮盘格数")
+                CountSegments(count, change, Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Label("轮盘格数", Modifier.width(88.dp))
+                CountSegments(count, change, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountSegments(count: Int, change: (Int) -> Unit, modifier: Modifier) {
+    Row(
+        modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .background(Well)
+            .border(1.dp, Divider, CircleShape)
+            .selectableGroup()
+    ) {
+        slotCounts.forEach { value ->
+            val selected = count == value
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Accent else Color.Transparent)
+                    .selectable(selected, role = Role.RadioButton) { change(value) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    value.toString(),
+                    color = if (selected) Color.White else Ink,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StyleRow(current: WheelStyle, change: (WheelStyle) -> Unit) {
+    Column(Modifier.padding(top = 8.dp, bottom = 5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Label("轮盘风格", Modifier.weight(1f))
+            Text(current.title, color = Accent, style = MaterialTheme.typography.labelLarge)
+        }
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            val names = listOf(
+                WheelStyle.LIGHT to "浅色玻璃",
+                WheelStyle.DARK to "深色磨砂",
+                WheelStyle.NEON to "霓虹微光"
+            )
+            names.forEach { (style, name) ->
+                val selected = current == style
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) Mint else Color.Transparent)
+                        .selectable(selected, role = Role.RadioButton) { change(style) }
+                        .padding(horizontal = 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(name, color = if (selected) Accent else MutedInk, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    change: (Float) -> Unit,
+    done: () -> Unit
+) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label(label, Modifier.width(88.dp))
+        Slider(
+            value = value,
+            onValueChange = change,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp)
+                .semantics { contentDescription = label },
+            onValueChangeFinished = done,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = Accent,
+                activeTrackColor = Accent,
+                inactiveTrackColor = Color(0xFFD6E7E1)
+            )
+        )
+        Text(
+            value.roundToInt().toString() + "%",
+            Modifier.padding(start = 5.dp),
+            color = Ink,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+internal fun SettingSwitch(title: String, detail: String?, enabled: Boolean, toggle: (Boolean) -> Unit) {
+    val label = Modifier.semantics { contentDescription = title }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Label(title)
+            if (detail != null) Text(detail, color = MutedInk, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(enabled, toggle, modifier = label)
+    }
+}
+
+@Composable
+internal fun LinkRow(title: String, detail: String?, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Label(title, Modifier.weight(1f))
+        if (detail != null) {
+            Text(
+                detail,
+                color = MutedInk,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Glyph(Mark.CHEVRON, Ink, Modifier.size(18.dp))
+    }
+}
+
+@Composable
+internal fun Label(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier, color = Ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+internal fun Rule() = HorizontalDivider(color = Divider)
+
+@Composable
+internal fun AppIcon(app: InstalledApp, size: Dp) {
+    val bitmap = remember(app.icon) { app.icon?.asImageBitmap() }
+    if (bitmap != null) Image(bitmap, null, Modifier.size(size))
+    else Image(painterResource(R.drawable.ic_brand), null, Modifier.size(size))
+}
+
+internal enum class Mark { SEARCH, PLUS, PENCIL, CHEVRON, CHECK }
+
+@Composable
+internal fun Glyph(mark: Mark, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val s = size.minDimension
+        fun p(x: Float, y: Float) = Offset(x * s, y * s)
+        fun line(x: Float, y: Float, toX: Float, toY: Float) =
+            drawLine(color, p(x, y), p(toX, toY), s * .085f, StrokeCap.Round)
+        when (mark) {
+            Mark.SEARCH -> {
+                drawCircle(color, s * .24f, p(.42f, .42f), style = androidx.compose.ui.graphics.drawscope.Stroke(s * .08f))
+                line(.61f, .61f, .87f, .87f)
+            }
+            Mark.PLUS -> {
+                line(.5f, .23f, .5f, .77f)
+                line(.23f, .5f, .77f, .5f)
+            }
+            Mark.PENCIL -> {
+                drawPath(Path().apply {
+                    moveTo(s * .15f, s * .70f)
+                    lineTo(s * .70f, s * .15f)
+                    lineTo(s * .86f, s * .31f)
+                    lineTo(s * .31f, s * .86f)
+                    lineTo(s * .12f, s * .89f)
+                    close()
+                }, color)
+            }
+            Mark.CHEVRON -> {
+                line(.39f, .25f, .65f, .5f)
+                line(.65f, .5f, .39f, .75f)
+            }
+            Mark.CHECK -> {
+                line(.22f, .51f, .43f, .70f)
+                line(.43f, .70f, .79f, .32f)
+            }
+        }
+    }
+}

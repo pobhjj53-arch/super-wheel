@@ -1,0 +1,87 @@
+package com.superwheel.app.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+enum class WheelStyle(val title: String) {
+    LIGHT("浅色液态玻璃"), DARK("深色磨砂玻璃"), NEON("霓虹微光")
+}
+
+val slotCounts = listOf(4, 6, 8, 10, 12)
+
+data class WheelConfig(
+    val count: Int = 8,
+    val style: WheelStyle = WheelStyle.LIGHT,
+    val opacity: Int = 65,
+    val size: Int = 80,
+    val labels: Boolean = true,
+    val tapOpensWheel: Boolean = true,
+    val slotsInitialized: Boolean = false,
+    val packages: List<String?> = List(12) { null }
+)
+
+private val Context.wheelStore by preferencesDataStore("wheel_preferences")
+
+class WheelPreferences(context: Context) {
+    private val store = context.wheelStore
+    private val slotKeys = List(12) { stringPreferencesKey("slot_$it") }
+    private val initialized = booleanPreferencesKey("slots_initialized")
+    private val count = intPreferencesKey("count")
+    private val style = stringPreferencesKey("style")
+    private val opacity = intPreferencesKey("opacity")
+    private val size = intPreferencesKey("size")
+    private val labels = booleanPreferencesKey("labels")
+    private val tapOpensWheel = booleanPreferencesKey("tap_opens_wheel")
+
+    val config = store.data.map { p ->
+        val defaults = WheelConfig()
+        defaults.copy(
+            count = p[count]?.takeIf(slotCounts::contains) ?: defaults.count,
+            style = WheelStyle.entries.firstOrNull { it.name == p[style] } ?: defaults.style,
+            opacity = (p[opacity] ?: defaults.opacity).coerceIn(30, 95),
+            size = (p[size] ?: defaults.size).coerceIn(60, 100),
+            labels = p[labels] ?: defaults.labels,
+            tapOpensWheel = p[tapOpensWheel] ?: defaults.tapOpensWheel,
+            slotsInitialized = p[initialized] == true,
+            packages = slotKeys.map { p[it] }
+        )
+    }
+
+    suspend fun readCurrent(): WheelConfig = config.first()
+
+    suspend fun seed(packages: List<String>) {
+        if (packages.isEmpty()) return
+        store.edit { p ->
+            if (p[initialized] != true) {
+                packages.take(8).forEachIndexed { index, pkg -> p[slotKeys[index]] = pkg }
+                p[initialized] = true
+            }
+        }
+    }
+
+    suspend fun setSlot(index: Int, pkg: String?) {
+        store.edit { p ->
+            val key = slotKeys[index]
+            if (pkg == null) p.remove(key) else p[key] = pkg
+            p[initialized] = true
+        }
+    }
+
+    suspend fun setCount(value: Int) = set(count, value)
+    suspend fun setStyle(value: WheelStyle) = set(style, value.name)
+    suspend fun setOpacity(value: Int) = set(opacity, value)
+    suspend fun setSize(value: Int) = set(size, value)
+    suspend fun setLabels(value: Boolean) = set(labels, value)
+    suspend fun setTapOpensWheel(value: Boolean) = set(tapOpensWheel, value)
+
+    private suspend fun <T> set(key: Preferences.Key<T>, value: T) {
+        store.edit { it[key] = value }
+    }
+}

@@ -1,0 +1,8 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/open_wheel"
+    android:initialLayout="@layout/widget_wheel"
+    android:minWidth="48dp" android:minHeight="48dp"
+    android:targetCellWidth="1" android:targetCellHeight="1"
+    android:previewLayout="@layout/widget_wheel"
+    android:resizeMode="none" android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />
