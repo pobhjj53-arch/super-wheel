@@ -28,6 +28,12 @@ class TransparentWheelActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         disableTransitionAnimation()
+        // Some launchers keep the old v1.0 workspace shortcut after an in-place update.
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            startActivity(MainActivity.intent(this))
+            finishWithoutAnimation()
+            return
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
         window.statusBarColor = Color.TRANSPARENT
@@ -35,14 +41,10 @@ class TransparentWheelActivity : ComponentActivity() {
         window.navigationBarColor = Color.TRANSPARENT
 
         val fromAppPreview = intent.getBooleanExtra(EXTRA_IN_APP_PREVIEW, false)
-        val forceWheel = fromAppPreview ||
-            intent.getBooleanExtra(EXTRA_FORCE_WHEEL, false) ||
-            intent.action == Intent.ACTION_VIEW
-
-        val wheel = WheelOverlayView(this).apply {
+        val wheel = WheelOverlayView(this, topAction = TopAction.SETTINGS).apply {
             scrimAlphaTarget = if (fromAppPreview) 150 else 36
             onDismiss = { finishWithoutAnimation() }
-            onSettings = {
+            onTopAction = {
                 startActivity(MainActivity.intent(this@TransparentWheelActivity))
                 finishWithoutAnimation()
             }
@@ -73,11 +75,6 @@ class TransparentWheelActivity : ComponentActivity() {
 
         scope.launch {
             val initial = wheelApp.awaitConfig()
-            if (!forceWheel && !initial.tapOpensWheel) {
-                startActivity(MainActivity.intent(this@TransparentWheelActivity))
-                finishWithoutAnimation()
-                return@launch
-            }
             wheelApp.loadPinnedApps(initial.packages)
             wheel.playEnterAnimation()
             combine(wheelApp.config, wheelApp.catalog) { config, apps -> config to apps }
@@ -111,12 +108,9 @@ class TransparentWheelActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_IN_APP_PREVIEW = "in_app_preview"
-        private const val EXTRA_FORCE_WHEEL = "force_wheel"
-
-        fun intent(context: Context, fromAppPreview: Boolean = false, forceWheel: Boolean = true): Intent =
+        fun intent(context: Context, fromAppPreview: Boolean = false): Intent =
             Intent(context, TransparentWheelActivity::class.java)
                 .putExtra(EXTRA_IN_APP_PREVIEW, fromAppPreview)
-                .putExtra(EXTRA_FORCE_WHEEL, forceWheel)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 }

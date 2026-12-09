@@ -10,5 +10,7 @@
 *.keystore
 /test_screenshots/
 /test_screenshots_v2/
+/test_screenshots_v3/
+/test_screenshots_v11/
 .DS_Store
 Thumbs.db

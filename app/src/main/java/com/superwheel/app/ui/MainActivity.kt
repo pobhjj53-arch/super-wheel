@@ -14,11 +14,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.superwheel.app.BuildConfig
 import com.superwheel.app.data.update.InstallResult
 import com.superwheel.app.data.update.ReleaseInfo
 import com.superwheel.app.data.update.UpdateCheckResult
 import com.superwheel.app.data.update.UpdateManager
+import com.superwheel.app.trigger.WheelAccessibilityService
 import com.superwheel.app.wheel.TransparentWheelActivity
 import com.superwheel.app.wheelApp
 import kotlinx.coroutines.CancellationException
@@ -57,18 +57,20 @@ class MainActivity : ComponentActivity() {
         setContent {
             val config by wheelApp.config.collectAsState()
             val apps by wheelApp.catalog.collectAsState()
+            val anchorStatus by WheelAccessibilityService.status.collectAsState()
             SuperWheelTheme {
                 WheelSettingsScreen(
                     config = config,
                     apps = apps,
                     preferences = preferences,
+                    anchorStatus = anchorStatus,
                     updateState = updateState,
+                    onOpenAccessibility = { openExternalUrlIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     onTry = {
                         startActivity(
                             TransparentWheelActivity.intent(
                                 this,
-                                fromAppPreview = true,
-                                forceWheel = true
+                                fromAppPreview = true
                             )
                         )
                     },

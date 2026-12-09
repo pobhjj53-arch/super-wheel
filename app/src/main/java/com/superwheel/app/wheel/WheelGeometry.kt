@@ -10,6 +10,10 @@ import kotlin.math.sin
 
 data class Point(val x: Float, val y: Float)
 
+enum class TopAction(val label: String, val description: String) {
+    SETTINGS("设置", "超级轮盘设置"), LOCK("锁定", "锁定桌面轮盘")
+}
+
 data class Bounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
     val width get() = (right - left).coerceAtLeast(0f)
     val height get() = (bottom - top).coerceAtLeast(0f)
@@ -35,6 +39,19 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
         val dy = point.y - center.y
         val distance = hypot(dx, dy)
         if (distance < innerRadius || (limitToWheel && distance > radius)) return null
+        return sectorInDirection(dx, dy, count)
+    }
+
+    /** Keep the gesture relative to the initial finger, even when the wheel is clamped away from it. */
+    fun sectorForSwipe(start: Point, current: Point, count: Int, maxDeadZone: Float): Int? {
+        if (radius <= 0f || count <= 0) return null
+        val dx = current.x - start.x
+        val dy = current.y - start.y
+        if (hypot(dx, dy) <= min(innerRadius, maxDeadZone)) return null
+        return sectorInDirection(dx, dy, count)
+    }
+
+    private fun sectorInDirection(dx: Float, dy: Float, count: Int): Int {
         val angle = atan2(dx.toDouble(), -dy.toDouble()) * 180 / PI
         val slice = 360.0 / count
         return floor(((angle + slice / 2 + 360) % 360) / slice).toInt()
@@ -49,10 +66,9 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
     }
 
     /**
-     * Places the settings capsule above the wheel's outer glow (just below status bar / safe top),
-     * falling back below the wheel only on cramped viewports where above does not fit.
+     * Places the lock or settings capsule above the wheel's glow, or below when above does not fit.
      */
-    fun settingsTarget(safe: Bounds, density: Float): WheelCapsuleTarget? {
+    fun topActionTarget(safe: Bounds, density: Float): WheelCapsuleTarget? {
         val hitHalfWidth = (CAPSULE_WIDTH / 2 + CAPSULE_TOUCH_PADDING) * density
         val hitHalfHeight = (CAPSULE_HEIGHT / 2 + CAPSULE_TOUCH_PADDING) * density
         if (radius <= 0f || safe.width < 2 * hitHalfWidth) return null
@@ -83,9 +99,9 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
         private const val CAPSULE_GAP = 10f
         private const val CAPSULE_EDGE_MARGIN = 6f
 
-        fun fitForSettings(anchor: Point, safe: Bounds, radius: Float, density: Float): WheelGeometry {
+        fun fitForTopAction(anchor: Point, safe: Bounds, radius: Float, density: Float): WheelGeometry {
             val first = fitWithGlow(anchor, safe, radius, 13 * density)
-            if (first.settingsTarget(safe, density) != null) return first
+            if (first.topActionTarget(safe, density) != null) return first
             val above = anchor.y >= (safe.top + safe.bottom) / 2
             val reserve = (CAPSULE_HEIGHT + CAPSULE_TOUCH_PADDING * 2 + CAPSULE_GAP + CAPSULE_EDGE_MARGIN + 2) * density
             if (safe.height <= reserve + 26 * density) return first

@@ -179,9 +179,15 @@ data class AppCatalog(
 }
 
 object AppLauncher {
-    fun launch(context: Context, app: InstalledApp): Boolean {
-        val intent = context.packageManager.getLaunchIntentForPackage(app.packageName)
-            ?: Intent.makeMainActivity(app.component)
+    fun launch(context: Context, app: InstalledApp): Boolean =
+        launch(context, app.packageName, app.component)
+
+    fun launch(context: Context, packageName: String): Boolean = launch(context, packageName, null)
+
+    private fun launch(context: Context, packageName: String, component: ComponentName?): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+            ?: component?.takeIf { it.className.isNotEmpty() }?.let(Intent::makeMainActivity)
+            ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             context.startActivity(intent)

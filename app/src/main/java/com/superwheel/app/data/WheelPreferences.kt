@@ -15,6 +15,7 @@ enum class WheelStyle(val title: String) {
 }
 
 val slotCounts = listOf(4, 6, 8, 10, 12)
+val holdDurations = listOf(140, 180, 300)
 
 data class WheelConfig(
     val count: Int = 8,
@@ -22,7 +23,9 @@ data class WheelConfig(
     val opacity: Int = 65,
     val size: Int = 80,
     val labels: Boolean = true,
-    val tapOpensWheel: Boolean = true,
+    val enabled: Boolean = true,
+    val wheelLocked: Boolean = false,
+    val holdMs: Int = 180,
     val slotsInitialized: Boolean = false,
     val packages: List<String?> = List(12) { null }
 )
@@ -38,7 +41,9 @@ class WheelPreferences(context: Context) {
     private val opacity = intPreferencesKey("opacity")
     private val size = intPreferencesKey("size")
     private val labels = booleanPreferencesKey("labels")
-    private val tapOpensWheel = booleanPreferencesKey("tap_opens_wheel")
+    private val enabled = booleanPreferencesKey("desktop_wheel_enabled")
+    private val wheelLocked = booleanPreferencesKey("wheel_locked")
+    private val holdMs = intPreferencesKey("hold_ms")
 
     val config = store.data.map { p ->
         val defaults = WheelConfig()
@@ -48,7 +53,9 @@ class WheelPreferences(context: Context) {
             opacity = (p[opacity] ?: defaults.opacity).coerceIn(30, 95),
             size = (p[size] ?: defaults.size).coerceIn(60, 100),
             labels = p[labels] ?: defaults.labels,
-            tapOpensWheel = p[tapOpensWheel] ?: defaults.tapOpensWheel,
+            enabled = p[enabled] ?: defaults.enabled,
+            wheelLocked = p[wheelLocked] ?: defaults.wheelLocked,
+            holdMs = p[holdMs]?.takeIf(holdDurations::contains) ?: defaults.holdMs,
             slotsInitialized = p[initialized] == true,
             packages = slotKeys.map { p[it] }
         )
@@ -79,7 +86,9 @@ class WheelPreferences(context: Context) {
     suspend fun setOpacity(value: Int) = set(opacity, value)
     suspend fun setSize(value: Int) = set(size, value)
     suspend fun setLabels(value: Boolean) = set(labels, value)
-    suspend fun setTapOpensWheel(value: Boolean) = set(tapOpensWheel, value)
+    suspend fun setEnabled(value: Boolean) = set(enabled, value)
+    suspend fun setWheelLocked(value: Boolean) = set(wheelLocked, value)
+    suspend fun setHoldMs(value: Int) = set(holdMs, value)
 
     private suspend fun <T> set(key: Preferences.Key<T>, value: T) {
         store.edit { it[key] = value }

@@ -1,0 +1,376 @@
+package com.superwheel.app.trigger
+
+import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import com.superwheel.app.R
+import com.superwheel.app.data.AppLauncher
+import com.superwheel.app.data.WheelConfig
+import com.superwheel.app.ui.MainActivity
+import com.superwheel.app.wheelApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.IOException
+import kotlin.math.roundToInt
+
+data class AnchorStatus(
+    val serviceConnected: Boolean = false,
+    val onHome: Boolean = false,
+    val iconFound: Boolean = false,
+    val locked: Boolean = false
+)
+
+class WheelAccessibilityService : AccessibilityService() {
+    private val handler = Handler(Looper.getMainLooper())
+    private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
+    private val power by lazy { getSystemService(PowerManager::class.java) }
+    private var scope: CoroutineScope? = null
+    private var controller: NativeIconWheelController? = null
+    private var config: WheelConfig? = null
+    private var homePackage: String? = null
+    private var lockPending = false
+    private var scrollSettlesAt = 0L
+    private var launchSettlesAt = 0L
+    private var syncQueued = false
+    private var receiverRegistered = false
+    private val appName by lazy { getString(R.string.app_name) }
+
+    private val sync = Runnable {
+        syncQueued = false
+        syncAnchor()
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                clearAnchor(onHome = false)
+            } else {
+                homePackage = defaultHome()
+                syncNow()
+            }
+        }
+    }
+
+    override fun onServiceConnected() {
+        stopTracking()
+        super.onServiceConnected()
+        val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        scope = serviceScope
+        controller = NativeIconWheelController(
+            this, verifyHome = { trackingAllowed() && isVerifiedHome() },
+            openSettings = ::launchSettings, openApp = ::launchApp, lockWheel = ::lock,
+            onGestureFinished = { scheduleSync(0) }
+        )
+        mutableStatus.value = AnchorStatus(serviceConnected = true)
+        homePackage = defaultHome()
+        ContextCompat.registerReceiver(this, screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        receiverRegistered = true
+        serviceScope.launch {
+            wheelApp.preferences.config.collect { next ->
+                val packagesChanged = config?.packages != next.packages
+                config = next
+                if (next.wheelLocked) lockPending = false
+                if (packagesChanged) wheelApp.loadPinnedApps(next.packages)
+                controller?.bind(next, wheelApp.catalog.value)
+                syncNow()
+            }
+        }
+        serviceScope.launch {
+            wheelApp.catalog.collect { apps -> config?.let { controller?.bind(it, apps) } }
+        }
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        val overlay = controller ?: return
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                homePackage = defaultHome()
+                syncNow()
+            }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> syncNow()
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                if (event.packageName?.toString() != homePackage || overlay.isWheelOpen || !trackingAllowed()) return
+                scrollSettlesAt = SystemClock.uptimeMillis() + SCROLL_SETTLE_MS
+                clearAnchor(onHome = isVerifiedHome())
+                syncNow()
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (event.packageName?.toString() == homePackage && !overlay.isWheelOpen && trackingAllowed()) {
+                    scheduleSync()
+                }
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        controller?.detach()
+        if (scope != null) {
+            homePackage = defaultHome()
+            syncNow()
+        }
+    }
+
+    override fun onInterrupt() {
+        handler.removeCallbacks(sync)
+        syncQueued = false
+        clearAnchor(onHome = false)
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        stopTracking()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        stopTracking()
+        super.onDestroy()
+    }
+
+    private fun stopTracking() {
+        handler.removeCallbacks(sync)
+        syncQueued = false
+        scope?.cancel()
+        scope = null
+        controller?.detach()
+        controller = null
+        config = null
+        homePackage = null
+        lockPending = false
+        scrollSettlesAt = 0L
+        launchSettlesAt = 0L
+        if (receiverRegistered) unregisterReceiver(screenReceiver)
+        receiverRegistered = false
+        mutableStatus.value = AnchorStatus()
+    }
+
+    private fun scheduleSync(delayMs: Long = 16L) {
+        if (syncQueued) return
+        syncQueued = true
+        handler.postDelayed(sync, delayMs)
+    }
+
+    private fun syncNow() {
+        handler.removeCallbacks(sync)
+        syncQueued = false
+        syncAnchor()
+    }
+
+    private fun syncAnchor() {
+        val overlay = controller ?: return
+        val root = verifiedHomeRoot()
+        try {
+            if (root == null || !trackingAllowed()) {
+                clearAnchor(onHome = root != null)
+                return
+            }
+            if (overlay.isWheelOpen) return
+            val waitMs = maxOf(scrollSettlesAt, launchSettlesAt) - SystemClock.uptimeMillis()
+            if (waitMs > 0L) {
+                clearAnchor(onHome = true)
+                scheduleSync(waitMs)
+                return
+            }
+            val bounds = findIconBounds(root)
+            if (bounds == null) clearAnchor(onHome = true)
+            else publish(onHome = true, iconFound = overlay.attach(bounds))
+        } finally {
+            root?.release()
+        }
+    }
+
+    private fun trackingAllowed(): Boolean = config?.let { it.enabled && !it.wheelLocked && !lockPending } == true
+
+    private fun clearAnchor(onHome: Boolean) {
+        controller?.detach()
+        publish(onHome, iconFound = false)
+    }
+
+    private fun publish(onHome: Boolean, iconFound: Boolean) {
+        mutableStatus.value = AnchorStatus(scope != null, onHome, iconFound, config?.wheelLocked == true || lockPending)
+    }
+
+    private fun defaultHome(): String? {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        @Suppress("DEPRECATION")
+        return packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName?.takeUnless { it == "android" }
+    }
+
+    private fun isVerifiedHome(): Boolean {
+        val root = verifiedHomeRoot() ?: return false
+        root.release()
+        return true
+    }
+
+    private fun verifiedHomeRoot(): AccessibilityNodeInfo? {
+        val home = homePackage ?: return null
+        if (!power.isInteractive || keyguard.isKeyguardLocked) return null
+        val windowList = windows
+        val active = rootInActiveWindow
+        var returnedRoot: AccessibilityNodeInfo? = null
+        try {
+            val app = windowList.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .maxByOrNull { it.layer } ?: return null
+            // Status/navigation bars are non-focused. The notification shade, system dialogs and IME are not.
+            if (windowList.any { window ->
+                    window.layer > app.layer && (
+                        window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                            (window.type == AccessibilityWindowInfo.TYPE_SYSTEM && (window.isFocused || window.isActive))
+                        )
+                }) return null
+
+            val activeId = active?.windowId
+            val fromOwnOverlay = controller?.hasTouchWindow == true && active?.packageName?.toString() == packageName &&
+                windowList.any { it.id == activeId && it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            if (!fromOwnOverlay && (activeId != app.id || active?.packageName?.toString() != home)) return null
+            // Some versions report our touch window as active during a gesture. Verify the app beneath it.
+            val root = if (fromOwnOverlay) app.root ?: return null else active ?: return null
+            if (root.packageName?.toString() == home) {
+                returnedRoot = root
+                return root
+            }
+            if (root !== active) root.release()
+            return null
+        } finally {
+            if (returnedRoot !== active) active?.release()
+            if (Build.VERSION.SDK_INT < 33) {
+                @Suppress("DEPRECATION")
+                windowList.forEach(AccessibilityWindowInfo::recycle)
+            }
+        }
+    }
+
+    private fun findIconBounds(root: AccessibilityNodeInfo): Rect? {
+        val screen = if (Build.VERSION.SDK_INT >= 30) {
+            getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
+        } else {
+            @Suppress("DEPRECATION")
+            android.graphics.Point().let {
+                getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(it)
+                Rect(0, 0, it.x, it.y)
+            }
+        }
+        val density = resources.displayMetrics.density
+        val minPx = (32 * density).roundToInt()
+        val matches = root.findAccessibilityNodeInfosByText(appName)
+        try {
+            for (node in matches) {
+                if (node.packageName?.toString() != homePackage || !node.isVisibleToUser || !node.isClickable) continue
+                if (node.text?.toString() != appName && node.contentDescription?.toString() != appName) continue
+                if (hasExcludedAncestor(node)) continue
+                val hit = Rect()
+                node.getBoundsInScreen(hit)
+                if (!screen.contains(hit) || hit.width() < minPx || hit.height() < minPx) continue
+                // Launcher accessibility bounds may span an entire cell. Leave neighboring cells uncovered.
+                val width = minOf(hit.width(), (84 * density).roundToInt())
+                val height = minOf(hit.height(), (96 * density).roundToInt())
+                val left = hit.centerX() - width / 2
+                val top = hit.centerY() - height / 2
+                return Rect(left, top, left + width, top + height)
+            }
+        } finally {
+            matches.forEach { it.release() }
+        }
+        return null
+    }
+
+    private fun hasExcludedAncestor(node: AccessibilityNodeInfo): Boolean {
+        var parent: AccessibilityNodeInfo? = null
+        var view = node
+        try {
+            repeat(16) {
+                val id = view.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                if (EXCLUDED_IDS.any(id::contains)) return true
+                val next = view.parent ?: return false
+                parent?.release()
+                view = next
+                parent = next
+            }
+        } finally {
+            parent?.release()
+        }
+        return false
+    }
+
+    private fun lock() {
+        val serviceScope = scope ?: return
+        lockPending = true
+        publish(onHome = true, iconFound = false)
+        serviceScope.launch {
+            try {
+                wheelApp.preferences.setWheelLocked(true)
+                Toast.makeText(this@WheelAccessibilityService, R.string.wheel_locked_notice, Toast.LENGTH_SHORT).show()
+            } catch (error: IOException) {
+                Log.w("WheelAccessibility", "Could not save lock", error)
+                lockPending = false
+                syncNow()
+                Toast.makeText(this@WheelAccessibilityService, R.string.wheel_lock_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun launchSettings() {
+        prepareForLaunch()
+        startActivity(MainActivity.intent(this))
+    }
+
+    private fun launchApp(packageName: String) {
+        prepareForLaunch()
+        val app = wheelApp.catalog.value.byPackage[packageName]
+        val launched = if (app != null) AppLauncher.launch(this, app) else AppLauncher.launch(this, packageName)
+        if (!launched) {
+            Toast.makeText(this, "无法打开该应用", Toast.LENGTH_SHORT).show()
+            launchSettlesAt = 0L
+            syncNow()
+        }
+    }
+
+    private fun prepareForLaunch() {
+        launchSettlesAt = SystemClock.uptimeMillis() + 350L
+        publish(onHome = true, iconFound = false)
+        scheduleSync(350L)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun AccessibilityNodeInfo.release() {
+        if (Build.VERSION.SDK_INT < 33) recycle()
+    }
+
+    companion object {
+        private const val SCROLL_SETTLE_MS = 84L
+        private val EXCLUDED_IDS = listOf(
+            "all_apps", "allapps", "apps_list", "apps_view", "drawer", "search_results", "search_container",
+            "recents", "overview", "task_view", "task_thumbnail", "deep_shortcuts"
+        )
+        private val mutableStatus = MutableStateFlow(AnchorStatus())
+        val status = mutableStatus.asStateFlow()
+    }
+}

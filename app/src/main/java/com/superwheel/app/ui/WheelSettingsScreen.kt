@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -59,8 +60,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,8 +78,10 @@ import com.superwheel.app.data.InstalledApp
 import com.superwheel.app.data.WheelConfig
 import com.superwheel.app.data.WheelPreferences
 import com.superwheel.app.data.WheelStyle
+import com.superwheel.app.data.holdDurations
 import com.superwheel.app.data.slotCounts
 import com.superwheel.app.data.update.UpdateManager
+import com.superwheel.app.trigger.AnchorStatus
 import com.superwheel.app.wheel.WheelOverlayView
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -111,7 +116,9 @@ internal fun WheelSettingsScreen(
     config: WheelConfig,
     apps: AppCatalog,
     preferences: WheelPreferences,
+    anchorStatus: AnchorStatus,
     updateState: UpdateUiState,
+    onOpenAccessibility: () -> Unit,
     onTry: () -> Unit,
     onOpenPicker: () -> Unit,
     onCheckUpdate: () -> Unit,
@@ -145,6 +152,15 @@ internal fun WheelSettingsScreen(
                     hasUpdate = updateState.availableRelease != null,
                     onTry = onTry,
                     onVersionClick = onOpenUpdateDialog
+                )
+
+                Spacer(Modifier.height(12.dp))
+                DesktopStatusCard(
+                    config = config,
+                    status = anchorStatus,
+                    onOpenAccessibility = onOpenAccessibility,
+                    onEnable = { scope.launch { preferences.setEnabled(it) } },
+                    onUnlock = { scope.launch { preferences.setWheelLocked(false) } }
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -227,17 +243,21 @@ internal fun WheelSettingsScreen(
                 }
 
                 Spacer(Modifier.height(16.dp))
-                SectionHeader("入口与交互")
+                SectionHeader("交互设置")
                 SettingsCard {
-                    TapBehaviorRow(config.tapOpensWheel) { tapOpensWheel ->
-                        scope.launch { preferences.setTapOpensWheel(tapOpensWheel) }
+                    HoldDurationRow(config.holdMs) { duration ->
+                        scope.launch { preferences.setHoldMs(duration) }
+                    }
+                    Rule()
+                    SettingSwitch("锁定轮盘", "开启后可在桌面原生拖动图标", config.wheelLocked) {
+                        scope.launch { preferences.setWheelLocked(it) }
                     }
                     Rule()
                     Column(Modifier.padding(vertical = 10.dp)) {
                         Label("免权限原生快捷入口")
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "长按桌面「超级轮盘」图标可直达「轮盘设置」或「启动轮盘」；也可添加 1×1 桌面微件或控制中心磁贴，零悬浮窗、零后台常驻。",
+                            "可以添加 1×1 桌面微件或控制中心磁贴。锁定轮盘或关闭桌面手势后，也可从图标的系统长按菜单选择「启动轮盘」或「轮盘设置」。",
                             color = MutedInk,
                             style = MaterialTheme.typography.bodySmall,
                             lineHeight = 18.sp
@@ -371,26 +391,87 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun TapBehaviorRow(tapOpensWheel: Boolean, onChange: (Boolean) -> Unit) {
+private fun DesktopStatusCard(
+    config: WheelConfig,
+    status: AnchorStatus,
+    onOpenAccessibility: () -> Unit,
+    onEnable: (Boolean) -> Unit,
+    onUnlock: () -> Unit
+) {
+    val locked = config.wheelLocked || status.locked
+    val connected = status.serviceConnected
+    val title = when {
+        locked -> "轮盘已锁定（原生移动模式）"
+        !connected -> "开启桌面按住展开轮盘"
+        !config.enabled -> "桌面按住轮盘已停用"
+        status.onHome && !status.iconFound -> "当前桌面页未识别到图标"
+        else -> "桌面按住轮盘已就绪"
+    }
+    val detail = when {
+        locked -> "长按桌面图标即可由系统拖动，移动完成后点下方按钮解锁。"
+        !connected -> "只需开启一次无障碍服务，即可按住桌面图标滑出轮盘。无需悬浮窗权限或常驻通知。"
+        !config.enabled -> "打开开关即可恢复桌面手势。"
+        status.onHome && !status.iconFound -> "请把「超级轮盘」图标从应用抽屉拖到桌面。"
+        else -> "按住桌面「超级轮盘」图标后滑向应用。保持按住，用另一根手指点「锁定」可移动图标。"
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = if (connected || locked) Mint else Sheet,
+        shape = Corner,
+        border = BorderStroke(1.dp, Divider)
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (locked) {
+                    Image(painterResource(R.drawable.ic_lock), null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    title,
+                    Modifier.weight(1f).semantics { heading(); liveRegion = LiveRegionMode.Polite },
+                    color = Ink,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                if (connected && !locked) {
+                    Spacer(Modifier.width(8.dp))
+                    Switch(config.enabled, onEnable, Modifier.semantics { contentDescription = "开启桌面按住轮盘" })
+                }
+            }
+            Text(detail, color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+            if (locked || !connected) {
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = if (locked) onUnlock else onOpenAccessibility,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(if (locked) "取消锁定" else "前往开启")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HoldDurationRow(holdMs: Int, onChange: (Int) -> Unit) {
     Column(Modifier.padding(top = 10.dp, bottom = 10.dp)) {
-        Label("点击桌面图标行为")
+        Label("长按触发时间")
         Spacer(Modifier.height(6.dp))
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .heightIn(min = 48.dp)
                 .clip(CircleShape)
                 .background(Well)
                 .border(1.dp, Divider, CircleShape)
                 .selectableGroup()
         ) {
-            val options = listOf(true to "直接展开轮盘", false to "打开设置页")
-            options.forEach { (value, title) ->
-                val selected = tapOpensWheel == value
+            holdDurations.forEach { value ->
+                val selected = holdMs == value
                 Box(
                     Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(if (selected) Accent else Color.Transparent)
                         .selectable(selected, role = Role.RadioButton) { onChange(value) }
@@ -398,7 +479,7 @@ private fun TapBehaviorRow(tapOpensWheel: Boolean, onChange: (Boolean) -> Unit) 
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        title,
+                        "${value}ms",
                         color = if (selected) Color.White else Ink,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -408,17 +489,6 @@ private fun TapBehaviorRow(tapOpensWheel: Boolean, onChange: (Boolean) -> Unit) 
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (tapOpensWheel) {
-                "点击桌面图标即刻弹出液态玻璃轮盘，点击轮盘上方「设置」胶囊可回到本页。"
-            } else {
-                "点击桌面图标直接进入设置页，可通过长按快捷方式、桌面微件或下拉磁贴打开轮盘。"
-            },
-            color = MutedInk,
-            style = MaterialTheme.typography.bodySmall,
-            lineHeight = 18.sp
-        )
     }
 }
 

@@ -101,28 +101,28 @@ class WheelGeometryTest {
     }
 
     @Test
-    fun settingsCapsuleIsCenteredAboveWheelWithSafeTopClearance() {
+    fun topActionCapsuleIsCenteredAboveWheelWithSafeTopClearance() {
         val safe = Bounds(10f, 30f, 370f, 740f)
         val anchored = WheelGeometry(Point(260f, 420f), 125f)
-        val target = requireNotNull(anchored.settingsTarget(safe, 1f))
+        val target = requireNotNull(anchored.topActionTarget(safe, 1f))
         assertEquals(190f, (target.button.left + target.button.right) / 2, 0f)
         assertTrue(target.hitArea.top >= safe.top + 6f)
         assertTrue(target.hitArea.bottom < anchored.center.y - anchored.radius * 1.14f)
     }
 
     @Test
-    fun settingsCapsuleFallsBelowWheelAtTopOfScreen() {
+    fun topActionCapsuleFallsBelowWheelAtTopOfScreen() {
         val safe = Bounds(0f, 28f, 360f, 760f)
-        val anchored = WheelGeometry.fitForSettings(Point(180f, safe.top), safe, 140f, 1f)
-        val target = requireNotNull(anchored.settingsTarget(safe, 1f))
+        val anchored = WheelGeometry.fitForTopAction(Point(180f, safe.top), safe, 140f, 1f)
+        val target = requireNotNull(anchored.topActionTarget(safe, 1f))
         assertTrue(target.hitArea.top > anchored.center.y + anchored.radius * 1.14f)
         assertTrue(target.hitArea.bottom <= safe.bottom)
     }
 
     @Test
-    fun settingsHitTargetIncludesSixteenDpPaddingOnAllSides() {
+    fun topActionHitTargetIncludesSixteenDpPaddingOnAllSides() {
         val safe = Bounds(0f, 24f, 720f, 1480f)
-        val target = requireNotNull(WheelGeometry(Point(360f, 820f), 240f).settingsTarget(safe, 2f))
+        val target = requireNotNull(WheelGeometry(Point(360f, 820f), 240f).topActionTarget(safe, 2f))
         val button = target.button
         val x = (button.left + button.right) / 2
         val y = (button.top + button.bottom) / 2
@@ -140,11 +140,11 @@ class WheelGeometryTest {
     }
 
     @Test
-    fun largeWheelOnShortLandscapeViewportLeavesUnclippedSettingsTarget() {
+    fun largeWheelOnShortLandscapeViewportLeavesUnclippedTopActionTarget() {
         val safe = Bounds(30f, 24f, 780f, 360f)
         for (y in listOf(safe.top, (safe.top + safe.bottom) / 2, safe.bottom)) {
-            val anchored = WheelGeometry.fitForSettings(Point(405f, y), safe, 300f, 1f)
-            val target = requireNotNull(anchored.settingsTarget(safe, 1f))
+            val anchored = WheelGeometry.fitForTopAction(Point(405f, y), safe, 300f, 1f)
+            val target = requireNotNull(anchored.topActionTarget(safe, 1f))
             assertTrue(anchored.radius > 0f)
             assertTrue(Point(target.hitArea.left, target.hitArea.top) in safe)
             assertTrue(Point(target.hitArea.right, target.hitArea.bottom) in safe)
@@ -154,6 +154,17 @@ class WheelGeometryTest {
                     target.hitArea.top > anchored.center.y + glow
             )
         }
+    }
+
+    @Test
+    fun swipeUsesFingerOriginEvenWhenWheelCenterIsClampedAwayFromIcon() {
+        val origin = Point(357f, 704f)
+        val fitted = WheelGeometry.fitForTopAction(origin, Bounds(0f, 24f, 360f, 740f), 133f, 1f)
+        assertTrue(fitted.center.x < origin.x && fitted.center.y < origin.y)
+        assertNull(fitted.sectorForSwipe(origin, Point(353f, 704f), 8, 24f))
+        assertEquals(0, fitted.sectorForSwipe(origin, Point(357f, 650f), 8, 24f))
+        assertEquals(4, fitted.sectorForSwipe(origin, Point(357f, 732f), 8, 24f))
+        assertEquals(6, fitted.sectorForSwipe(origin, Point(305f, 704f), 8, 24f))
     }
 
     private fun polar(degrees: Double, distance: Float = 75f): Point {

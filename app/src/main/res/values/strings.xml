@@ -3,4 +3,7 @@
     <string name="open_wheel">打开轮盘</string>
     <string name="launch_wheel">启动轮盘</string>
     <string name="wheel_settings">轮盘设置</string>
+    <string name="accessibility_service_description">仅在默认桌面查找「超级轮盘」图标并接收其触摸手势。按住滑动打开应用，单击进入设置。</string>
+    <string name="wheel_locked_notice">轮盘已锁定 · 长按桌面图标可自由移动，单击图标进设置解锁</string>
+    <string name="wheel_lock_failed">锁定未保存，请重试</string>
 </resources>
