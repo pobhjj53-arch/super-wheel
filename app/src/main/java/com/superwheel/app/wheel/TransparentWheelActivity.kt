@@ -5,12 +5,15 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.OneShotPreDrawListener
+import androidx.core.view.doOnPreDraw
 import com.superwheel.app.data.AppLauncher
 import com.superwheel.app.ui.MainActivity
 import com.superwheel.app.wheelApp
@@ -23,7 +26,9 @@ import kotlinx.coroutines.launch
 
 class TransparentWheelActivity : ComponentActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var rootFrame: FrameLayout? = null
     private var wheelView: WheelOverlayView? = null
+    private var enterPreDraw: OneShotPreDrawListener? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,9 +45,8 @@ class TransparentWheelActivity : ComponentActivity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
 
-        val fromAppPreview = intent.getBooleanExtra(EXTRA_IN_APP_PREVIEW, false)
         val wheel = WheelOverlayView(this, topAction = TopAction.SETTINGS).apply {
-            scrimAlphaTarget = if (fromAppPreview) 150 else 36
+            drawScrim = false
             onDismiss = { finishWithoutAnimation() }
             onTopAction = {
                 startActivity(MainActivity.intent(this@TransparentWheelActivity))
@@ -50,9 +54,11 @@ class TransparentWheelActivity : ComponentActivity() {
             }
             onSector = { index ->
                 val pkg = wheelApp.config.value.packages.getOrNull(index)
-                val app = pkg?.let(wheelApp.catalog.value.byPackage::get)
-                if (app != null && !AppLauncher.launch(this@TransparentWheelActivity, app)) {
-                    Toast.makeText(this@TransparentWheelActivity, "无法打开该应用", Toast.LENGTH_SHORT).show()
+                if (pkg != null) {
+                    val activity = this@TransparentWheelActivity
+                    val app = wheelApp.pinnedCatalog.value.byPackage[pkg]
+                    val launched = if (app != null) AppLauncher.launch(activity, app) else AppLauncher.launch(activity, pkg)
+                    if (!launched) Toast.makeText(activity, AppLauncher.unavailableMessage(activity, pkg), Toast.LENGTH_SHORT).show()
                 }
                 finishWithoutAnimation()
             }
@@ -65,7 +71,11 @@ class TransparentWheelActivity : ComponentActivity() {
             wheel.updateSafeInsets(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        setContentView(wheel)
+        val container = FrameLayout(this).apply {
+            addView(wheel, FrameLayout.LayoutParams(-1, -1))
+        }
+        rootFrame = container
+        setContentView(container)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -74,15 +84,39 @@ class TransparentWheelActivity : ComponentActivity() {
         })
 
         scope.launch {
-            val initial = wheelApp.awaitConfig()
-            wheelApp.loadPinnedApps(initial.packages)
-            wheel.playEnterAnimation()
-            combine(wheelApp.config, wheelApp.catalog) { config, apps -> config to apps }
-                .collect { (config, apps) ->
-                    wheelApp.loadPinnedApps(config.packages)
-                    wheel.bind(config, apps)
-                }
+            wheelApp.awaitConfig()
+            resetPresentation(wheel)
+            combine(wheelApp.config, wheelApp.pinnedCatalog) { config, apps -> config to apps }
+                .collect { (config, apps) -> wheel.bind(config, apps) }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            startActivity(MainActivity.intent(this))
+            finishWithoutAnimation()
+            return
+        }
+        wheelView?.let(::resetPresentation)
+    }
+
+    private fun resetPresentation(wheel: WheelOverlayView) {
+        enterPreDraw?.removeListener()
+        wheel.onCollapsed()
+        wheel.touchEnabled = false
+        val scrimAlpha = if (intent.getBooleanExtra(EXTRA_IN_APP_PREVIEW, false)) 150 else 60
+        rootFrame?.setBackgroundColor(Color.argb(scrimAlpha, 10, 26, 24))
+        enterPreDraw = wheel.doOnPreDraw {
+            enterPreDraw = null
+            wheel.playEnterAnimation()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) wheelView?.cancelTouch()
     }
 
     private fun finishWithoutAnimation() {
@@ -101,6 +135,9 @@ class TransparentWheelActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        enterPreDraw?.removeListener()
+        enterPreDraw = null
+        rootFrame = null
         wheelView = null
         scope.cancel()
         super.onDestroy()

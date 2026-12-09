@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -32,12 +33,9 @@ import com.superwheel.app.data.AppCatalog
 import com.superwheel.app.data.InstalledApp
 import com.superwheel.app.data.WheelConfig
 import com.superwheel.app.data.WheelStyle
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 class WheelOverlayView(
     context: Context,
@@ -45,7 +43,7 @@ class WheelOverlayView(
     private val topAction: TopAction = TopAction.SETTINGS
 ) : View(context) {
     private var config = WheelConfig()
-    private var slots: List<InstalledApp?> = List(12) { null }
+    private var slots: List<InstalledApp?> = List(config.count) { null }
     private val density = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var selected: Int? = null
@@ -56,6 +54,7 @@ class WheelOverlayView(
     private var revealAlpha = if (preview) 1f else 0f
     private var isClosing = false
     private var press: Point? = null
+    private var primaryPointer = MotionEvent.INVALID_POINTER_ID
     private var dragged = false
     private var pressingSettings = false
     private var settingsPressed = false
@@ -67,7 +66,6 @@ class WheelOverlayView(
     private var cachedWidth = -1
     private var cachedHeight = -1
     private var cachedSize = -1
-    private var cachedSafeHash = 0
     private var cachedGeometry = WheelGeometry(Point(0f, 0f), 0f)
     private var cachedSettingsTarget: WheelCapsuleTarget? = null
     private var screenAnchor: Point? = null
@@ -97,6 +95,7 @@ class WheelOverlayView(
     }
 
     fun anchorAt(screenPoint: Point) {
+        if (screenAnchor == screenPoint) return
         screenAnchor = screenPoint
         invalidateGeometryCache()
     }
@@ -104,30 +103,29 @@ class WheelOverlayView(
     fun hitTopAction(screenPoint: Point): Boolean {
         getLocationOnScreen(screenLocation)
         val local = Point(screenPoint.x - screenLocation[0], screenPoint.y - screenLocation[1])
-        return ensureGeometry().second?.hits(local) == true
+        ensureGeometry()
+        return cachedSettingsTarget?.hits(local) == true
     }
 
-    fun sectorForSwipe(start: Point, current: Point): Int? =
-        ensureGeometry().first.sectorForSwipe(start, current, config.count, 24 * density)
+    fun sectorForSwipe(start: Point, current: Point): Int? {
+        ensureGeometry()
+        return cachedGeometry.sectorForSwipe(start, current, config.count, 24 * density)
+    }
 
     private fun invalidateGeometryCache() {
         cachedWidth = -1
     }
 
-    private fun ensureGeometry(): Pair<WheelGeometry, WheelCapsuleTarget?> {
-        val safeHash = ((safeLeft * 31 + safeTop) * 31 + safeRight) * 31 + safeBottom
-        if (cachedWidth == width && cachedHeight == height && cachedSize == config.size && cachedSafeHash == safeHash) {
-            return cachedGeometry to cachedSettingsTarget
-        }
+    private fun ensureGeometry() {
+        if (cachedWidth == width && cachedHeight == height && cachedSize == config.size) return
         cachedWidth = width
         cachedHeight = height
         cachedSize = config.size
-        cachedSafeHash = safeHash
 
         if (width <= 0 || height <= 0) {
             cachedGeometry = WheelGeometry(Point(0f, 0f), 0f)
             cachedSettingsTarget = null
-            return cachedGeometry to cachedSettingsTarget
+            return
         }
 
         if (preview) {
@@ -159,12 +157,12 @@ class WheelOverlayView(
             cachedGeometry = geometry
             cachedSettingsTarget = geometry.topActionTarget(safe, density)
         }
-        return cachedGeometry to cachedSettingsTarget
     }
 
     fun bind(config: WheelConfig, catalog: AppCatalog) {
-        val newSlots = config.packages.map { it?.let(catalog.byPackage::get) }
+        val newSlots = List(config.count) { config.packages.getOrNull(it)?.let(catalog.byPackage::get) }
         if (this.config == config && slots == newSlots) return
+        if (slots != newSlots) renderer.bindSlots(newSlots)
         this.config = config
         slots = newSlots
         if (selected != null && selected!! >= config.count) selected = null
@@ -172,26 +170,45 @@ class WheelOverlayView(
         invalidate()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        renderer.updateFontScale(newConfig.fontScale)
+        invalidateGeometryCache()
+        invalidate()
+    }
+
     fun playEnterAnimation() {
         if (preview) return
         isClosing = false
         touchEnabled = true
-        transitionAnimator?.cancel()
+        transitionAnimator?.dispose()
+        transitionAnimator = null
+        ensureGeometry()
+        pivotX = cachedGeometry.center.x
+        pivotY = cachedGeometry.center.y
+        revealScale = 1f
+        revealAlpha = 1f
         if (!ValueAnimator.areAnimatorsEnabled()) {
-            revealScale = 1f
-            revealAlpha = 1f
+            scaleX = 1f
+            scaleY = 1f
+            alpha = 1f
             invalidate()
             return
         }
-        val overshoot = OvershootInterpolator(0.9f)
+        scaleX = 0.80f
+        scaleY = 0.80f
+        alpha = 0f
+        invalidate()
+        val overshoot = OvershootInterpolator(0.85f)
         transitionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 190L
+            duration = 185L
             addUpdateListener { anim ->
                 val raw = anim.animatedFraction
                 val eased = overshoot.getInterpolation(raw)
-                revealScale = 0.78f + 0.22f * eased
-                revealAlpha = (raw * 1.4f).coerceIn(0f, 1f)
-                invalidate()
+                val s = 0.80f + 0.20f * eased
+                scaleX = s
+                scaleY = s
+                alpha = (raw * 1.45f).coerceIn(0f, 1f)
             }
             start()
         }
@@ -205,32 +222,29 @@ class WheelOverlayView(
         if (isClosing) return
         isClosing = true
         touchEnabled = false
-        pressingSettings = false
-        settingsPressed = false
-        transitionAnimator?.cancel()
+        cancelTouch()
+        transitionAnimator?.dispose()
+        transitionAnimator = null
         if (!ValueAnimator.areAnimatorsEnabled()) {
-            revealAlpha = 0f
+            alpha = 0f
             onDismiss()
             return
         }
-        val startScale = revealScale
-        val startAlpha = revealAlpha
+        val startScale = scaleX
+        val startAlpha = alpha
         transitionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 110L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
-                revealScale = startScale + (0.88f - startScale) * t
-                revealAlpha = startAlpha * (1f - t)
-                invalidate()
+                val s = startScale + (0.88f - startScale) * t
+                scaleX = s
+                scaleY = s
+                alpha = startAlpha * (1f - t)
             }
             addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) {
-                    cancelled = true
-                }
                 override fun onAnimationEnd(animation: Animator) {
-                    if (!cancelled) onDismiss()
+                    onDismiss()
                 }
             })
             start()
@@ -240,7 +254,8 @@ class WheelOverlayView(
     fun aim(index: Int?, haptic: Boolean = false, animate: Boolean = true) {
         if (selected == index) return
         selected = index
-        aimAnimator?.cancel()
+        aimAnimator?.dispose()
+        aimAnimator = null
         lift = 1f
         if (index != null && haptic) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         if (index != null && animate && ValueAnimator.areAnimatorsEnabled() && isShown) {
@@ -257,12 +272,16 @@ class WheelOverlayView(
         invalidate()
     }
 
-    private fun localHit(point: Point, bounded: Boolean): Int? =
-        ensureGeometry().first.sectorAt(point, config.count, bounded)
+    private fun localHit(point: Point, bounded: Boolean): Int? {
+        ensureGeometry()
+        return cachedGeometry.sectorAt(point, config.count, bounded)
+    }
 
     override fun onDraw(canvas: Canvas) {
-        val (geometry, settingsTarget) = ensureGeometry()
         if (revealAlpha <= 0.005f) return
+        ensureGeometry()
+        val geometry = cachedGeometry
+        val settingsTarget = cachedSettingsTarget
 
         if (drawScrim) {
             val alpha = (scrimAlphaTarget * revealAlpha).roundToInt().coerceIn(0, 255)
@@ -291,12 +310,19 @@ class WheelOverlayView(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!touchEnabled || isClosing) return false
-        val point = Point(event.x, event.y)
-        val (geometry, settingsTarget) = ensureGeometry()
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            cancelTouch()
+            return true
+        }
+        if (!touchEnabled || isClosing) return event.actionMasked != MotionEvent.ACTION_DOWN
+        ensureGeometry()
+        val geometry = cachedGeometry
+        val settingsTarget = cachedSettingsTarget
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                val point = Point(event.x, event.y)
+                primaryPointer = event.getPointerId(event.actionIndex)
                 if (!preview && settingsTarget != null && settingsTarget.hits(point)) {
                     pressingSettings = true
                     settingsPressed = true
@@ -311,6 +337,9 @@ class WheelOverlayView(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                val index = event.findPointerIndex(primaryPointer)
+                if (index < 0) return true
+                val point = Point(event.getX(index), event.getY(index))
                 if (pressingSettings) {
                     val nowPressed = settingsTarget?.hits(point) == true
                     if (nowPressed != settingsPressed) {
@@ -319,13 +348,17 @@ class WheelOverlayView(
                     }
                     return true
                 }
-                val down = press ?: return false
+                val down = press ?: return true
                 if (!preview) {
                     dragged = dragged || hypot(point.x - down.x, point.y - down.y) > touchSlop
                     aim(localHit(point, !dragged), haptic = true)
                 }
             }
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val index = event.actionIndex
+                if (event.getPointerId(index) != primaryPointer) return true
+                primaryPointer = MotionEvent.INVALID_POINTER_ID
+                val point = Point(event.getX(index), event.getY(index))
                 if (pressingSettings) {
                     val fire = settingsTarget?.hits(point) == true
                     pressingSettings = false
@@ -338,7 +371,7 @@ class WheelOverlayView(
                     }
                     return true
                 }
-                val down = press ?: return false
+                val down = press ?: return true
                 dragged = dragged || hypot(point.x - down.x, point.y - down.y) > touchSlop
                 press = null
                 if (preview && dragged) return true
@@ -350,17 +383,45 @@ class WheelOverlayView(
                 if (sector != null) onSector(sector)
                 else if (!preview) dismissAnimated()
             }
-            MotionEvent.ACTION_CANCEL -> {
-                if (pressingSettings) {
-                    pressingSettings = false
-                    settingsPressed = false
-                    invalidate()
-                }
-                press = null
-                if (!preview) aim(null)
-            }
         }
         return true
+    }
+
+    fun cancelTouch() {
+        val active = primaryPointer != MotionEvent.INVALID_POINTER_ID || settingsPressed
+        primaryPointer = MotionEvent.INVALID_POINTER_ID
+        press = null
+        dragged = false
+        pressingSettings = false
+        settingsPressed = false
+        if (active) {
+            if (!preview) aim(null, animate = false)
+            invalidate()
+        }
+    }
+
+    fun onCollapsed() {
+        cancelTouch()
+        selected = null
+        lift = 1f
+        scaleX = 1f
+        scaleY = 1f
+        alpha = if (preview) 1f else 0f
+        revealScale = 1f
+        revealAlpha = if (preview) 1f else 0f
+        isClosing = false
+        touchEnabled = true
+        aimAnimator?.dispose()
+        transitionAnimator?.dispose()
+        aimAnimator = null
+        transitionAnimator = null
+        invalidate()
+    }
+
+    private fun ValueAnimator.dispose() {
+        removeAllUpdateListeners()
+        removeAllListeners()
+        cancel()
     }
 
     override fun performClick(): Boolean = super.performClick()
@@ -368,20 +429,22 @@ class WheelOverlayView(
     private val accessibility = object : ExploreByTouchHelper(this) {
         override fun getVirtualViewAt(x: Float, y: Float): Int {
             val point = Point(x, y)
-            val (_, settingsTarget) = ensureGeometry()
-            if (!preview && settingsTarget?.hits(point) == true) return SETTINGS_VIRTUAL_ID
+            ensureGeometry()
+            if (!preview && cachedSettingsTarget?.hits(point) == true) return SETTINGS_VIRTUAL_ID
             return localHit(point, true) ?: INVALID_ID
         }
 
         override fun getVisibleVirtualViews(virtualViewIds: MutableList<Int>) {
-            val (geometry, settingsTarget) = ensureGeometry()
-            if (geometry.radius > 0f) repeat(config.count) { virtualViewIds.add(it) }
-            if (!preview && settingsTarget != null) virtualViewIds.add(SETTINGS_VIRTUAL_ID)
+            ensureGeometry()
+            if (cachedGeometry.radius > 0f) repeat(config.count) { virtualViewIds.add(it) }
+            if (!preview && cachedSettingsTarget != null) virtualViewIds.add(SETTINGS_VIRTUAL_ID)
         }
 
         @Suppress("DEPRECATION") // ExploreByTouchHelper requires bounds in the host view.
         override fun onPopulateNodeForVirtualView(id: Int, node: AccessibilityNodeInfoCompat) {
-            val (wheel, settingsTarget) = ensureGeometry()
+            ensureGeometry()
+            val wheel = cachedGeometry
+            val settingsTarget = cachedSettingsTarget
             if (id == SETTINGS_VIRTUAL_ID && settingsTarget != null) {
                 val b = settingsTarget.hitArea
                 node.setBoundsInParent(Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt()))
@@ -435,10 +498,7 @@ class WheelOverlayView(
         accessibility.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
 
     override fun onDetachedFromWindow() {
-        aimAnimator?.cancel()
-        transitionAnimator?.cancel()
-        aimAnimator = null
-        transitionAnimator = null
+        onCollapsed()
         super.onDetachedFromWindow()
     }
 
@@ -468,7 +528,7 @@ private data class GlassPalette(
     val activeTop: Int, val activeBottom: Int, val accent: Int, val glow: Int
 )
 
-private class WheelRenderer(context: Context, private val preview: Boolean) {
+private class WheelRenderer(private val context: Context, private val preview: Boolean) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val slice = Path()
     private val line = Path()
@@ -479,12 +539,41 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
     private val settingsIcon = context.getDrawable(R.drawable.ic_settings)!!.mutate()
     private val lockIcon = context.getDrawable(R.drawable.ic_lock)!!.mutate()
     private val density = context.resources.displayMetrics.density
-    private val capsuleTextSize = TypedValue.applyDimension(
-        TypedValue.COMPLEX_UNIT_SP, 13f, context.resources.displayMetrics
-    )
     private val bold = Typeface.create("sans-serif", Typeface.BOLD)
     private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    private val fontScale = context.resources.configuration.fontScale.coerceIn(.9f, 1.25f)
+    private var fontScale = context.resources.configuration.fontScale.coerceIn(.9f, 1.25f)
+    private var labels = List<String?>(8) { null }
+    private val cache = WheelRenderCache<WheelText>()
+    private var capsuleLayout: CapsuleText? = null
+
+    init { prepareText() }
+
+    fun bindSlots(slots: List<InstalledApp?>) {
+        labels = slots.map { it?.label }
+        prepareText()
+    }
+
+    fun updateFontScale(scale: Float) {
+        fontScale = scale.coerceIn(.9f, 1.25f)
+        capsuleLayout = null
+        prepareText()
+    }
+
+    private fun prepareText() {
+        val count = labels.size
+        cache.update(count, labels, fontScale) {
+            val small = count > 8
+            WheelText(
+                slots = labels.map { it?.let { value -> prepareLabel(value, if (small) 6.1f else 7.7f, if (small) 30f else 43f) } },
+                hub = labels.map { it?.let { value -> prepareLabel(value, 8.5f, 44f, strong = true) } },
+                title = prepareLabel("超级轮盘", 7.2f, 39f, strong = true),
+                swipe = prepareLabel("滑向应用", 6.1f, 52f),
+                tapOrSwipe = prepareLabel("点选或滑向应用", 6.1f, 52f, truncate = false),
+                empty = prepareLabel("未设置应用", 6.1f, 39f),
+                launch = prepareLabel("松手打开", 6.1f, 39f)
+            )
+        }
+    }
 
     // Cached wheel shaders (normalized -100..100 coordinates; independent of pixel radius)
     private var shaderStyle: WheelStyle? = null
@@ -561,10 +650,15 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
         capsuleTop = top
         capsuleBottom = bottom
         capsuleStyle = style
-        val (topColor, bottomColor) = when (style) {
-            WheelStyle.LIGHT -> 0xf6ffffff.toInt() to 0xe6d3f3ea.toInt()
-            WheelStyle.DARK -> 0xe6354d4f.toInt() to 0xd91c2e30.toInt()
-            WheelStyle.NEON -> 0xe6163a44.toInt() to 0xd90b222a.toInt()
+        val topColor = when (style) {
+            WheelStyle.LIGHT -> 0xfaffffff.toInt()
+            WheelStyle.DARK -> 0xf2354d4f.toInt()
+            WheelStyle.NEON -> 0xf2163a44.toInt()
+        }
+        val bottomColor = when (style) {
+            WheelStyle.LIGHT -> 0xf2d3f3ea.toInt()
+            WheelStyle.DARK -> 0xea1c2e30.toInt()
+            WheelStyle.NEON -> 0xea0b222a.toInt()
         }
         return LinearGradient(0f, top, 0f, bottom, topColor, bottomColor, Shader.TileMode.CLAMP)
             .also { capsuleShader = it }
@@ -601,19 +695,24 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
 
         val iconSize = 15.5f * density
         val gap = 5f * density
-        val label = topAction.label
         val inkColor = tint(p.ink, alphaFactor)
         fill(inkColor)
         paint.typeface = medium
-        paint.textSize = capsuleTextSize
         paint.textAlign = Paint.Align.LEFT
-        val maxTextWidth = bounds.width - iconSize - gap - 16 * density
-        val measured = paint.measureText(label)
-        if (measured > maxTextWidth && maxTextWidth > 0f) {
-            paint.textSize *= maxTextWidth / measured
+        val label = topAction.label
+        val layout = capsuleLayout?.takeIf { it.width == bounds.width && it.label == label } ?: run {
+            paint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, context.resources.displayMetrics)
+            val maxTextWidth = bounds.width - iconSize - gap - 16 * density
+            val measured = paint.measureText(label)
+            val fitted = if (maxTextWidth > 0f && measured > maxTextWidth) {
+                paint.textSize *= maxTextWidth / measured
+                maxTextWidth
+            } else measured
+            CapsuleText(label, bounds.width, paint.textSize, iconSize + gap + fitted,
+                (paint.ascent() + paint.descent()) / 2).also { capsuleLayout = it }
         }
-        val contentWidth = iconSize + gap + paint.measureText(label)
-        val left = bounds.left + (bounds.width - contentWidth) / 2f
+        paint.textSize = layout.size
+        val left = bounds.left + (bounds.width - layout.contentWidth) / 2f
         val actionIcon = if (topAction == TopAction.LOCK) lockIcon else settingsIcon
         actionIcon.setTint(inkColor)
         actionIcon.setBounds(
@@ -621,7 +720,7 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
             (left + iconSize).roundToInt(), (cy + iconSize / 2).roundToInt()
         )
         actionIcon.draw(canvas)
-        canvas.drawText(label, left + iconSize + gap, cy - (paint.ascent() + paint.descent()) / 2, paint)
+        canvas.drawText(label, left + iconSize + gap, cy - layout.centerOffset, paint)
         canvas.restore()
     }
 
@@ -651,13 +750,15 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
         gradient(rimShader!!, alphaFactor)
         canvas.drawCircle(0f, 0f, 100f, paint)
 
-        val sweep = 360f / config.count
+        val directions = cache.directions
+        val labels = requireNotNull(cache.text)
+        val sweep = directions.sweep
         stroke(tint(p.divider, (if (preview) .93f else .67f) * alphaFactor), if (preview) .9f else .68f)
         for (index in 0 until config.count) {
-            val boundary = radians(index * sweep - 90f - sweep / 2)
+            val dx = directions.dividerX[index]
+            val dy = directions.dividerY[index]
             canvas.drawLine(
-                cos(boundary) * hub, sin(boundary) * hub,
-                cos(boundary) * 99.5f, sin(boundary) * 99.5f, paint
+                dx * hub, dy * hub, dx * 99.5f, dy * 99.5f, paint
             )
         }
         stroke(tint(p.rim, .42f * alphaFactor), .45f)
@@ -670,13 +771,12 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
         canvas.drawCircle(0f, 0f, 99.5f, paint)
 
         if (selected != null) {
-            val angle = selected * sweep - 90f
-            val radians = radians(angle)
-            val offset = 3.4f * lift
+            val angle = directions.angle(selected)
+            val dx = directions.centerX[selected]
+            val dy = directions.centerY[selected]
+            val offset = 4.0f * lift
             canvas.save()
-            canvas.translate(cos(radians) * offset, sin(radians) * offset)
-            val scale = 1 + .008f * lift
-            canvas.scale(scale, scale)
+            canvas.translate(dx * offset, dy * offset)
             wedge(angle - sweep / 2 + .55f, sweep - 1.1f, hub - 2.8f)
             gradient(activeWedgeShader!!, alphaFactor)
             canvas.drawPath(slice, paint)
@@ -686,10 +786,10 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
             }
             stroke(tint(if (preview) p.accent else p.rim, .94f * alphaFactor), .9f)
             canvas.drawPath(slice, paint)
-            drawSlot(canvas, slots.getOrNull(selected), p, radians, config, alphaFactor)
+            drawSlot(canvas, slots[selected], labels.slots[selected], p, dx * 72f, dy * 72f, config, alphaFactor)
             if (preview) {
                 canvas.save()
-                canvas.translate(cos(radians) * 72f + 19, sin(radians) * 72f - 6)
+                canvas.translate(dx * 72f + 19, dy * 72f - 6)
                 pencil(canvas, p.accent)
                 canvas.restore()
             }
@@ -697,23 +797,24 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
         }
         for (index in 0 until config.count) {
             if (index != selected) {
-                drawSlot(canvas, slots.getOrNull(index), p, radians(index * sweep - 90f), config, alphaFactor)
+                drawSlot(canvas, slots[index], labels.slots[index], p,
+                    directions.centerX[index] * 72f, directions.centerY[index] * 72f, config, alphaFactor)
             }
         }
-        drawHub(canvas, p, hub, slots.getOrNull(selected ?: -1), selected, config.count, config.labels, alphaFactor, topAction)
+        drawHub(canvas, p, hub, slots.getOrNull(selected ?: -1), selected, directions, labels, config.labels, alphaFactor, topAction)
         canvas.restore()
     }
 
     private fun drawSlot(
         canvas: Canvas,
         app: InstalledApp?,
+        label: FittedLabel?,
         p: GlassPalette,
-        angle: Float,
+        x: Float,
+        y: Float,
         config: WheelConfig,
         alphaFactor: Float
     ) {
-        val x = cos(angle) * 72f
-        val y = sin(angle) * 72f
         val size = when (config.count) {
             12 -> 17f
             10 -> 19.5f
@@ -729,12 +830,8 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
         }
         val iconY = if (config.labels) y - 3.3f else y
         icon(canvas, app.icon, x, iconY, size, alphaFactor)
-        if (config.labels) {
-            text(
-                canvas, app.label, x, iconY + size / 2 + 2.9f,
-                if (config.count > 8) 6.1f else 7.7f, tint(p.ink, alphaFactor),
-                maxWidth = if (config.count > 8) 30f else 43f
-            )
+        if (config.labels && label != null) {
+            text(canvas, label, x, iconY + size / 2 + 2.9f, tint(p.ink, alphaFactor))
         }
     }
 
@@ -744,7 +841,8 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
         hub: Float,
         app: InstalledApp?,
         selected: Int?,
-        count: Int,
+        directions: WheelDirections,
+        labels: WheelText,
         showLabel: Boolean,
         alphaFactor: Float,
         topAction: TopAction
@@ -756,33 +854,33 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
         stroke(tint(p.rim, .95f * alphaFactor), .94f)
         canvas.drawCircle(0f, 0f, hub - .3f, paint)
         if (preview) return
-        for (index in 0 until count) {
-            val angle = radians(index * 360f / count - 90f)
+        for (index in 0 until directions.count) {
             val dist = hub - 3.6f
             fill(tint(p.glow, (if (selected == index) 1f else .74f) * alphaFactor))
-            canvas.drawCircle(cos(angle) * dist, sin(angle) * dist, if (selected == index) 2.6f else 1.9f, paint)
+            canvas.drawCircle(directions.centerX[index] * dist, directions.centerY[index] * dist,
+                if (selected == index) 2.6f else 1.9f, paint)
         }
-        if (selected != null) drawArrow(canvas, p, selected * 360f / count - 90f, hub, alphaFactor)
+        if (selected != null) drawArrow(canvas, p, directions.angle(selected), hub, alphaFactor)
         val ink = tint(p.ink, alphaFactor)
-        text(canvas, "超级轮盘", 0f, -33f, 7.2f, ink, true, maxWidth = 39f)
+        text(canvas, labels.title, 0f, -33f, ink)
         if (app != null) {
             icon(canvas, app.icon, 0f, -10f, 21f, alphaFactor)
-            if (showLabel) text(canvas, app.label, 0f, 2.3f, 8.5f, ink, true, maxWidth = 44f)
+            if (showLabel && selected != null) labels.hub[selected]?.let { text(canvas, it, 0f, 2.3f, ink) }
         } else {
             brand.alpha = (255 * alphaFactor).roundToInt().coerceIn(0, 255)
             brand.setBounds(-11, -21, 11, 1)
             brand.draw(canvas)
         }
         val hint = when {
-            selected == null && topAction == TopAction.LOCK -> "滑向应用"
-            selected == null -> "点选或滑向应用"
-            app == null -> "未设置应用"
-            else -> "松手打开"
+            selected == null && topAction == TopAction.LOCK -> labels.swipe
+            selected == null -> labels.tapOrSwipe
+            app == null -> labels.empty
+            else -> labels.launch
         }
-        fill(tint(p.rim, .30f * alphaFactor))
+        fill(tint(p.middle, .96f * alphaFactor))
         val half = if (selected == null) 28f else 21.5f
         canvas.drawRoundRect(-half, 16.2f, half, 30.2f, 7f, 7f, paint)
-        text(canvas, hint, 0f, 19f, 6.1f, ink, maxWidth = half * 2 - 4)
+        text(canvas, hint, 0f, 19f, ink)
     }
 
     private fun drawArrow(canvas: Canvas, p: GlassPalette, angle: Float, hub: Float, alphaFactor: Float) {
@@ -845,28 +943,22 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
         paint.alpha = 255
     }
 
-    private fun text(
-        canvas: Canvas,
-        text: String,
-        x: Float,
-        top: Float,
-        size: Float,
-        color: Int,
-        strong: Boolean = false,
-        maxWidth: Float
-    ) {
-        fill(color)
-        paint.typeface = if (strong) bold else medium
-        paint.textAlign = Paint.Align.CENTER
+    private fun prepareLabel(
+        label: String, size: Float, maxWidth: Float, strong: Boolean = false, truncate: Boolean = true
+    ): FittedLabel {
+        val typeface = if (strong) bold else medium
+        paint.typeface = typeface
         paint.textSize = size * fontScale
-        val count = text.codePointCount(0, text.length)
-        var length = text.offsetByCodePoints(0, count.coerceAtMost(5))
-        var display = if (length == text.length || text == "点选或滑向应用") text else text.substring(0, length) + "…"
-        while (paint.measureText(display) > maxWidth && length > 0 && display != "点选或滑向应用") {
-            length = text.offsetByCodePoints(length, -1)
-            display = text.substring(0, length) + "…"
-        }
-        canvas.drawText(display, x, top - paint.ascent(), paint)
+        val display = if (truncate) fitWheelLabel(label, maxWidth, paint::measureText) else label
+        return FittedLabel(display, typeface, paint.textSize, -paint.ascent())
+    }
+
+    private fun text(canvas: Canvas, label: FittedLabel, x: Float, top: Float, color: Int) {
+        fill(color)
+        paint.typeface = label.typeface
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = label.size
+        canvas.drawText(label.display, x, top + label.baseline, paint)
     }
 
     private fun palette(style: WheelStyle) = when (style) {
@@ -898,7 +990,14 @@ private class WheelRenderer(context: Context, private val preview: Boolean) {
     private fun tint(color: Int, alpha: Float) =
         (color and 0x00ffffff) or ((255 * alpha.coerceIn(0f, 1f)).roundToInt() shl 24)
 
-    private fun radians(degrees: Float) = (degrees * PI / 180).toFloat()
+    private data class FittedLabel(val display: String, val typeface: Typeface, val size: Float, val baseline: Float)
+    private data class CapsuleText(
+        val label: String, val width: Float, val size: Float, val contentWidth: Float, val centerOffset: Float
+    )
+    private data class WheelText(
+        val slots: List<FittedLabel?>, val hub: List<FittedLabel?>, val title: FittedLabel, val swipe: FittedLabel,
+        val tapOrSwipe: FittedLabel, val empty: FittedLabel, val launch: FittedLabel
+    )
 
     companion object {
         private val ACTIVE_GLOW_WIDTHS = floatArrayOf(5.6f, 3.5f, 2f)

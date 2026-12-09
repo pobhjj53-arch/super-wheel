@@ -1,16 +1,16 @@
 package com.superwheel.app.data.update
 
 data class ParsedVersion(
-    val major: Int,
-    val minor: Int,
-    val patch: Int,
+    val major: String,
+    val minor: String,
+    val patch: String,
     val preRelease: List<String> = emptyList()
 ) : Comparable<ParsedVersion> {
 
     override fun compareTo(other: ParsedVersion): Int {
-        if (major != other.major) return major.compareTo(other.major)
-        if (minor != other.minor) return minor.compareTo(other.minor)
-        if (patch != other.patch) return patch.compareTo(other.patch)
+        compareDigits(major, other.major).let { if (it != 0) return it }
+        compareDigits(minor, other.minor).let { if (it != 0) return it }
+        compareDigits(patch, other.patch).let { if (it != 0) return it }
 
         val aPre = preRelease
         val bPre = other.preRelease
@@ -23,18 +23,24 @@ data class ParsedVersion(
             val aId = aPre[i]
             val bId = bPre[i]
             if (aId == bId) continue
-            val aNum = aId.toIntOrNull()
-            val bNum = bId.toIntOrNull()
-            return when {
-                aNum != null && bNum != null -> aNum.compareTo(bNum)
-                aNum != null -> -1 // Numeric identifiers always have lower precedence than non-numeric.
-                bNum != null -> 1
+            val aNumeric = aId.all(::isDigit)
+            val bNumeric = bId.all(::isDigit)
+            val order = when {
+                aNumeric && bNumeric -> compareDigits(aId.trimLeadingZeros(), bId.trimLeadingZeros())
+                aNumeric -> -1
+                bNumeric -> 1
                 else -> aId.compareTo(bId)
             }
+            if (order != 0) return order
         }
         return aPre.size.compareTo(bPre.size)
     }
 }
+
+private fun isDigit(char: Char) = char in '0'..'9'
+private fun String.trimLeadingZeros() = trimStart('0').ifEmpty { "0" }
+private fun compareDigits(a: String, b: String) =
+    if (a.length == b.length) a.compareTo(b) else a.length.compareTo(b.length)
 
 object VersionComparator {
     fun parse(raw: String): ParsedVersion? {
@@ -50,11 +56,11 @@ object VersionComparator {
 
         val coreSegments = corePart.split('.')
         if (coreSegments.isEmpty() || coreSegments.size > 3) return null
-        val numbers = IntArray(3)
+        val numbers = Array(3) { "0" }
         for (i in coreSegments.indices) {
             val seg = coreSegments[i]
-            if (seg.isEmpty() || !seg.all { it in '0'..'9' }) return null
-            numbers[i] = seg.toIntOrNull() ?: return null
+            if (seg.isEmpty() || !seg.all(::isDigit)) return null
+            numbers[i] = seg.trimLeadingZeros()
         }
 
         val preSegments = if (dashIndex >= 0) {

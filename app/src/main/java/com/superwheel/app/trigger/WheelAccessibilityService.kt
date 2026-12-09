@@ -54,19 +54,21 @@ class WheelAccessibilityService : AccessibilityService() {
     private var lockPending = false
     private var scrollSettlesAt = 0L
     private var launchSettlesAt = 0L
-    private var syncQueued = false
+    private var syncAt = Long.MAX_VALUE
     private var receiverRegistered = false
     private val appName by lazy { getString(R.string.app_name) }
 
     private val sync = Runnable {
-        syncQueued = false
+        syncAt = Long.MAX_VALUE
         syncAnchor()
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) {
-                clearAnchor(onHome = false)
+                cancelSync()
+                controller?.destroyWindow()
+                publish(onHome = false, iconFound = false)
             } else {
                 homePackage = defaultHome()
                 syncNow()
@@ -93,17 +95,17 @@ class WheelAccessibilityService : AccessibilityService() {
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
         serviceScope.launch {
-            wheelApp.preferences.config.collect { next ->
-                val packagesChanged = config?.packages != next.packages
+            wheelApp.awaitConfig()
+            wheelApp.config.collect { next ->
+                val trackingChanged = config?.enabled != next.enabled || config?.wheelLocked != next.wheelLocked
                 config = next
                 if (next.wheelLocked) lockPending = false
-                if (packagesChanged) wheelApp.loadPinnedApps(next.packages)
-                controller?.bind(next, wheelApp.catalog.value)
-                syncNow()
+                controller?.bind(next, wheelApp.pinnedCatalog.value)
+                if (trackingChanged) syncNow()
             }
         }
         serviceScope.launch {
-            wheelApp.catalog.collect { apps -> config?.let { controller?.bind(it, apps) } }
+            wheelApp.pinnedCatalog.collect { apps -> config?.let { controller?.bind(it, apps) } }
         }
     }
 
@@ -111,18 +113,29 @@ class WheelAccessibilityService : AccessibilityService() {
         val overlay = controller ?: return
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                homePackage = defaultHome()
-                syncNow()
+                val pkg = event.packageName?.toString()
+                if (homePackage == null || pkg != homePackage) homePackage = defaultHome()
+                if (pkg != homePackage && !overlay.isWheelOpen) {
+                    clearAnchor(onHome = false)
+                    scheduleSync(HOME_SETTLE_MS)
+                } else {
+                    scheduleSync(if (overlay.hasTouchWindow) 48L else HOME_SETTLE_MS)
+                }
             }
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> syncNow()
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                scheduleSync(if (overlay.hasTouchWindow) 48L else HOME_SETTLE_MS)
+            }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 if (event.packageName?.toString() != homePackage || overlay.isWheelOpen || !trackingAllowed()) return
                 scrollSettlesAt = SystemClock.uptimeMillis() + SCROLL_SETTLE_MS
-                clearAnchor(onHome = isVerifiedHome())
-                syncNow()
+                clearAnchor(onHome = mutableStatus.value.onHome)
+                cancelSync()
+                scheduleSync(SCROLL_SETTLE_MS)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (event.packageName?.toString() == homePackage && !overlay.isWheelOpen && trackingAllowed()) {
+                if (event.packageName?.toString() == homePackage && !overlay.isWheelOpen && trackingAllowed() &&
+                    affectsIcon(event.contentChangeTypes) && SystemClock.uptimeMillis() >= scrollSettlesAt
+                ) {
                     scheduleSync()
                 }
             }
@@ -131,7 +144,7 @@ class WheelAccessibilityService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        controller?.detach()
+        controller?.hideAnchor()
         if (scope != null) {
             homePackage = defaultHome()
             syncNow()
@@ -139,8 +152,7 @@ class WheelAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        handler.removeCallbacks(sync)
-        syncQueued = false
+        cancelSync()
         clearAnchor(onHome = false)
     }
 
@@ -155,11 +167,10 @@ class WheelAccessibilityService : AccessibilityService() {
     }
 
     private fun stopTracking() {
-        handler.removeCallbacks(sync)
-        syncQueued = false
+        cancelSync()
         scope?.cancel()
         scope = null
-        controller?.detach()
+        controller?.destroyWindow()
         controller = null
         config = null
         homePackage = null
@@ -171,33 +182,43 @@ class WheelAccessibilityService : AccessibilityService() {
         mutableStatus.value = AnchorStatus()
     }
 
-    private fun scheduleSync(delayMs: Long = 16L) {
-        if (syncQueued) return
-        syncQueued = true
-        handler.postDelayed(sync, delayMs)
+    private fun scheduleSync(delayMs: Long = 48L) {
+        val at = maxOf(SystemClock.uptimeMillis() + delayMs, scrollSettlesAt, launchSettlesAt)
+        if (at >= syncAt) return
+        handler.removeCallbacks(sync)
+        syncAt = at
+        handler.postAtTime(sync, at)
+    }
+
+    private fun cancelSync() {
+        handler.removeCallbacks(sync)
+        syncAt = Long.MAX_VALUE
     }
 
     private fun syncNow() {
-        handler.removeCallbacks(sync)
-        syncQueued = false
+        cancelSync()
         syncAnchor()
     }
 
     private fun syncAnchor() {
         val overlay = controller ?: return
+        if (!trackingAllowed() || !power.isInteractive) {
+            overlay.destroyWindow()
+            publish(onHome = power.isInteractive && mutableStatus.value.onHome, iconFound = false)
+            return
+        }
+        val waitMs = maxOf(scrollSettlesAt, launchSettlesAt) - SystemClock.uptimeMillis()
+        if (waitMs > 0L) {
+            scheduleSync(waitMs)
+            return
+        }
         val root = verifiedHomeRoot()
         try {
-            if (root == null || !trackingAllowed()) {
-                clearAnchor(onHome = root != null)
+            if (root == null) {
+                clearAnchor(onHome = false)
                 return
             }
             if (overlay.isWheelOpen) return
-            val waitMs = maxOf(scrollSettlesAt, launchSettlesAt) - SystemClock.uptimeMillis()
-            if (waitMs > 0L) {
-                clearAnchor(onHome = true)
-                scheduleSync(waitMs)
-                return
-            }
             val bounds = findIconBounds(root)
             if (bounds == null) clearAnchor(onHome = true)
             else publish(onHome = true, iconFound = overlay.attach(bounds))
@@ -209,9 +230,15 @@ class WheelAccessibilityService : AccessibilityService() {
     private fun trackingAllowed(): Boolean = config?.let { it.enabled && !it.wheelLocked && !lockPending } == true
 
     private fun clearAnchor(onHome: Boolean) {
-        controller?.detach()
+        controller?.hideAnchor()
         publish(onHome, iconFound = false)
     }
+
+    private fun affectsIcon(changeTypes: Int): Boolean =
+        changeTypes == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED || changeTypes and (
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE or AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT or
+                AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION
+            ) != 0
 
     private fun publish(onHome: Boolean, iconFound: Boolean) {
         mutableStatus.value = AnchorStatus(scope != null, onHome, iconFound, config?.wheelLocked == true || lockPending)
@@ -344,10 +371,10 @@ class WheelAccessibilityService : AccessibilityService() {
 
     private fun launchApp(packageName: String) {
         prepareForLaunch()
-        val app = wheelApp.catalog.value.byPackage[packageName]
+        val app = wheelApp.pinnedCatalog.value.byPackage[packageName]
         val launched = if (app != null) AppLauncher.launch(this, app) else AppLauncher.launch(this, packageName)
         if (!launched) {
-            Toast.makeText(this, "无法打开该应用", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, AppLauncher.unavailableMessage(this, packageName), Toast.LENGTH_SHORT).show()
             launchSettlesAt = 0L
             syncNow()
         }
@@ -366,6 +393,7 @@ class WheelAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val SCROLL_SETTLE_MS = 84L
+        private const val HOME_SETTLE_MS = 160L
         private val EXCLUDED_IDS = listOf(
             "all_apps", "allapps", "apps_list", "apps_view", "drawer", "search_results", "search_container",
             "recents", "overview", "task_view", "task_thumbnail", "deep_shortcuts"

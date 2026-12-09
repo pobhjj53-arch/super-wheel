@@ -8,6 +8,14 @@ import org.junit.Test
 
 class VersionComparatorTest {
     @Test
+    fun comparesUnboundedNumericSegmentsAndKeepsNumericPrereleaseOrdering() {
+        assertTrue(VersionComparator.isNewer("1.100000000000000000000.0", "1.99999999999999999999.0"))
+        assertTrue(VersionComparator.isNewer("1.0.0-beta.100000000000000000000", "1.0.0-beta.99999999999999999999"))
+        assertTrue(VersionComparator.isNewer("1.0.0-beta.latest", "1.0.0-beta.99999999999999999999"))
+        assertTrue(VersionComparator.isNewer("1.0.0-beta.01.2", "1.0.0-beta.1.1"))
+        assertEquals(0, VersionComparator.compare("01.000.0", "1.0.0"))
+    }
+    @Test
     fun comparesMajorMinorAndPatchWithOrWithoutVPrefix() {
         assertTrue(VersionComparator.isNewer("v1.0.1", "1.0.0"))
         assertTrue(VersionComparator.isNewer("V1.2.0", "v1.1.9"))

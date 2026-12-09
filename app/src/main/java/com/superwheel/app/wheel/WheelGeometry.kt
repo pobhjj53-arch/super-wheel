@@ -44,17 +44,8 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
 
     /** Keep the gesture relative to the initial finger, even when the wheel is clamped away from it. */
     fun sectorForSwipe(start: Point, current: Point, count: Int, maxDeadZone: Float): Int? {
-        if (radius <= 0f || count <= 0) return null
-        val dx = current.x - start.x
-        val dy = current.y - start.y
-        if (hypot(dx, dy) <= min(innerRadius, maxDeadZone)) return null
-        return sectorInDirection(dx, dy, count)
-    }
-
-    private fun sectorInDirection(dx: Float, dy: Float, count: Int): Int {
-        val angle = atan2(dx.toDouble(), -dy.toDouble()) * 180 / PI
-        val slice = 360.0 / count
-        return floor(((angle + slice / 2 + 360) % 360) / slice).toInt()
+        if (radius <= 0f) return null
+        return Companion.sectorForSwipe(start, current, count, min(innerRadius, maxDeadZone))
     }
 
     fun pointAt(index: Int, count: Int, distance: Float): Point {
@@ -92,6 +83,20 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
     }
 
     companion object {
+        internal fun sectorForSwipe(start: Point, current: Point, count: Int, deadZone: Float): Int? {
+            if (count <= 0) return null
+            val dx = current.x - start.x
+            val dy = current.y - start.y
+            if (hypot(dx, dy) <= deadZone) return null
+            return sectorInDirection(dx, dy, count)
+        }
+
+        private fun sectorInDirection(dx: Float, dy: Float, count: Int): Int {
+            val angle = atan2(dx.toDouble(), -dy.toDouble()) * 180 / PI
+            val slice = 360.0 / count
+            return floor(((angle + slice / 2 + 360) % 360) / slice).toInt()
+        }
+
         private const val GLOW_OUTSET_RATIO = .14f
         private const val CAPSULE_WIDTH = 88f
         private const val CAPSULE_HEIGHT = 36f

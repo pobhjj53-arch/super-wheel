@@ -1,5 +1,7 @@
 package com.superwheel.app.ui
 
+import android.graphics.Bitmap
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +40,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -65,6 +68,7 @@ import java.util.Locale
 internal fun AppPickerSheet(
     catalog: AppCatalog,
     selected: String?,
+    loadIcon: suspend (InstalledApp) -> Bitmap?,
     onDismiss: () -> Unit,
     onPick: (String?) -> Unit
 ) {
@@ -127,12 +131,12 @@ internal fun AppPickerSheet(
                 if (favourites.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { PickerHeading("常用应用") }
                     items(favourites, key = { "fav:" + it.packageName }) { app ->
-                        AppCell(app, app.packageName == selected) { onPick(app.packageName) }
+                        AppCell(app, app.packageName == selected, loadIcon, catalog.revision) { onPick(app.packageName) }
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) { PickerHeading("已安装应用") }
                 items(installed, key = { it.packageName }) { app ->
-                    AppCell(app, app.packageName == selected) { onPick(app.packageName) }
+                    AppCell(app, app.packageName == selected, loadIcon, catalog.revision) { onPick(app.packageName) }
                 }
                 if (installed.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -161,7 +165,16 @@ private fun PickerHeading(title: String) {
 }
 
 @Composable
-private fun AppCell(app: InstalledApp, selected: Boolean, onClick: () -> Unit) {
+private fun AppCell(
+    app: InstalledApp,
+    selected: Boolean,
+    loadIcon: suspend (InstalledApp) -> Bitmap?,
+    revision: Long,
+    onClick: () -> Unit
+) {
+    val icon by produceState<Bitmap?>(null, app, revision) {
+        value = loadIcon(app)
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -174,7 +187,7 @@ private fun AppCell(app: InstalledApp, selected: Boolean, onClick: () -> Unit) {
             Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            AppIcon(app, 43.dp)
+            AppIcon(icon, 43.dp)
             Spacer(Modifier.height(4.dp))
             Text(
                 app.label,
@@ -208,7 +221,6 @@ internal fun UpdateDialog(
     onDismiss: () -> Unit,
     onUpdateNow: () -> Unit,
     onCancelDownload: () -> Unit,
-    onGrantPermission: () -> Unit,
     onOpenGithub: () -> Unit
 ) {
     AlertDialog(
@@ -282,21 +294,6 @@ internal fun UpdateDialog(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                if (updateState.needsInstallPermission) {
-                    Spacer(Modifier.height(12.dp))
-                    Surface(
-                        color = Mint,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Accent)
-                    ) {
-                        Text(
-                            "请允许「超级轮盘」安装未知来源应用，授权返回后将自动调起安装。",
-                            Modifier.padding(10.dp),
-                            color = Ink,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
                 if (updateState.downloadError != null) {
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -309,14 +306,6 @@ internal fun UpdateDialog(
         },
         confirmButton = {
             when {
-                updateState.needsInstallPermission -> {
-                    Button(
-                        onClick = onGrantPermission,
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent)
-                    ) {
-                        Text("去授权并安装")
-                    }
-                }
                 updateState.downloading -> {
                     TextButton(onClick = onCancelDownload) {
                         Text("取消下载", color = ErrorInk)
@@ -354,6 +343,21 @@ internal fun UpdateDialog(
                 }
             }
         }
+    )
+}
+
+@Composable
+internal fun InstallPermissionDialog(installing: Boolean, onGrant: () -> Unit, onLater: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = { if (!installing) onLater() },
+        containerColor = Sheet,
+        titleContentColor = Ink,
+        textContentColor = Ink,
+        shape = Corner,
+        title = { Text("允许安装更新") },
+        text = { Text("请允许「超级轮盘」安装未知来源应用，授权返回后将自动调起安装。") },
+        confirmButton = { Button(onClick = onGrant, enabled = !installing) { Text("去授权并安装") } },
+        dismissButton = { TextButton(onClick = onLater, enabled = !installing) { Text("稍后") } }
     )
 }
 

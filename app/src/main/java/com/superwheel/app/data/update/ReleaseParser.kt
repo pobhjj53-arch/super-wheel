@@ -31,11 +31,12 @@ object ReleaseParser {
             val asset = item as? Map<*, *> ?: continue
             val assetName = (asset["name"] as? String)?.trim().orEmpty()
             val downloadUrl = (asset["browser_download_url"] as? String)?.trim().orEmpty()
-            if (assetName.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotEmpty()) {
+            val preferred = assetName.startsWith("SuperWheel-", ignoreCase = true)
+            if (assetName.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotEmpty() && (preferred || apkUrl == null)) {
                 apkName = assetName
                 apkUrl = downloadUrl
                 apkSizeBytes = (asset["size"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                break
+                if (preferred) break
             }
         }
 

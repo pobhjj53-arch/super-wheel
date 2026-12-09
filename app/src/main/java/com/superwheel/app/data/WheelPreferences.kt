@@ -1,14 +1,18 @@
 package com.superwheel.app.data
 
 import android.content.Context
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 enum class WheelStyle(val title: String) {
     LIGHT("浅色液态玻璃"), DARK("深色磨砂玻璃"), NEON("霓虹微光")
@@ -30,10 +34,12 @@ data class WheelConfig(
     val packages: List<String?> = List(12) { null }
 )
 
+internal fun WheelConfig.activePackages(): Set<String> = packages.take(count).filterNotNull().toSet()
+
 private val Context.wheelStore by preferencesDataStore("wheel_preferences")
 
-class WheelPreferences(context: Context) {
-    private val store = context.wheelStore
+class WheelPreferences internal constructor(private val store: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.wheelStore)
     private val slotKeys = List(12) { stringPreferencesKey("slot_$it") }
     private val initialized = booleanPreferencesKey("slots_initialized")
     private val count = intPreferencesKey("count")
@@ -45,7 +51,9 @@ class WheelPreferences(context: Context) {
     private val wheelLocked = booleanPreferencesKey("wheel_locked")
     private val holdMs = intPreferencesKey("hold_ms")
 
-    val config = store.data.map { p ->
+    val config = store.data.catch { error ->
+        if (error is IOException) emit(emptyPreferences()) else throw error
+    }.map { p ->
         val defaults = WheelConfig()
         defaults.copy(
             count = p[count]?.takeIf(slotCounts::contains) ?: defaults.count,

@@ -1,5 +1,8 @@
 package com.superwheel.app.ui
 
+import android.graphics.Bitmap
+import android.widget.Toast
+
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -45,7 +48,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -84,6 +87,7 @@ import com.superwheel.app.data.update.UpdateManager
 import com.superwheel.app.trigger.AnchorStatus
 import com.superwheel.app.wheel.WheelOverlayView
 import kotlinx.coroutines.launch
+import java.io.IOException
 import kotlin.math.roundToInt
 
 internal val Paper = Color(0xFFF5F8F6)
@@ -115,23 +119,35 @@ internal fun SuperWheelTheme(content: @Composable () -> Unit) {
 internal fun WheelSettingsScreen(
     config: WheelConfig,
     apps: AppCatalog,
+    pickerCatalog: AppCatalog,
+    pickerVisible: Boolean,
     preferences: WheelPreferences,
     anchorStatus: AnchorStatus,
     updateState: UpdateUiState,
     onOpenAccessibility: () -> Unit,
     onTry: () -> Unit,
     onOpenPicker: () -> Unit,
+    onClosePicker: () -> Unit,
+    loadPickerIcon: suspend (InstalledApp) -> Bitmap?,
     onCheckUpdate: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
     onStartDownload: () -> Unit,
     onCancelDownload: () -> Unit,
-    onGrantInstallPermission: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    fun save(change: suspend () -> Unit) {
+        scope.launch {
+            try {
+                change()
+            } catch (_: IOException) {
+                Toast.makeText(context, R.string.wheel_settings_save_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     var chosen by rememberSaveable { mutableIntStateOf(1) }
-    var showPicker by rememberSaveable { mutableStateOf(false) }
     var localOpacity by remember(config.opacity) { mutableFloatStateOf(config.opacity.toFloat()) }
     var localSize by remember(config.size) { mutableFloatStateOf(config.size.toFloat()) }
     val active = chosen.coerceIn(0, config.count - 1)
@@ -159,8 +175,8 @@ internal fun WheelSettingsScreen(
                     config = config,
                     status = anchorStatus,
                     onOpenAccessibility = onOpenAccessibility,
-                    onEnable = { scope.launch { preferences.setEnabled(it) } },
-                    onUnlock = { scope.launch { preferences.setWheelLocked(false) } }
+                    onEnable = { save { preferences.setEnabled(it) } },
+                    onUnlock = { save { preferences.setWheelLocked(false) } }
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -208,7 +224,6 @@ internal fun WheelSettingsScreen(
                             wheel.onSector = {
                                 if (it == active) {
                                     onOpenPicker()
-                                    showPicker = true
                                 } else {
                                     chosen = it
                                 }
@@ -217,28 +232,25 @@ internal fun WheelSettingsScreen(
                     )
                 }
 
-                SlotAction(currentApp) {
-                    onOpenPicker()
-                    showPicker = true
-                }
+                SlotAction(currentApp, onOpenPicker)
 
                 Spacer(Modifier.height(18.dp))
                 SectionHeader("外观与布局")
                 SettingsCard {
-                    CountRow(config.count) { scope.launch { preferences.setCount(it) } }
+                    CountRow(config.count) { save { preferences.setCount(it) } }
                     Rule()
-                    StyleRow(config.style) { scope.launch { preferences.setStyle(it) } }
+                    StyleRow(config.style) { save { preferences.setStyle(it) } }
                     Rule()
                     SliderRow("轮盘透明度", localOpacity, 30f..95f, { localOpacity = it }) {
-                        scope.launch { preferences.setOpacity(localOpacity.roundToInt()) }
+                        save { preferences.setOpacity(localOpacity.roundToInt()) }
                     }
                     Rule()
                     SliderRow("轮盘尺寸", localSize, 60f..100f, { localSize = it }) {
-                        scope.launch { preferences.setSize(localSize.roundToInt()) }
+                        save { preferences.setSize(localSize.roundToInt()) }
                     }
                     Rule()
                     SettingSwitch("显示应用名称", null, config.labels) {
-                        scope.launch { preferences.setLabels(it) }
+                        save { preferences.setLabels(it) }
                     }
                 }
 
@@ -246,11 +258,11 @@ internal fun WheelSettingsScreen(
                 SectionHeader("交互设置")
                 SettingsCard {
                     HoldDurationRow(config.holdMs) { duration ->
-                        scope.launch { preferences.setHoldMs(duration) }
+                        save { preferences.setHoldMs(duration) }
                     }
                     Rule()
                     SettingSwitch("锁定轮盘", "开启后可在桌面原生拖动图标", config.wheelLocked) {
-                        scope.launch { preferences.setWheelLocked(it) }
+                        save { preferences.setWheelLocked(it) }
                     }
                     Rule()
                     Column(Modifier.padding(vertical = 10.dp)) {
@@ -287,14 +299,15 @@ internal fun WheelSettingsScreen(
         }
     }
 
-    if (showPicker) {
+    if (pickerVisible) {
         AppPickerSheet(
-            catalog = apps,
+            catalog = pickerCatalog,
             selected = config.packages.getOrNull(active),
-            onDismiss = { showPicker = false },
+            loadIcon = loadPickerIcon,
+            onDismiss = onClosePicker,
             onPick = { pkg ->
-                scope.launch { preferences.setSlot(active, pkg) }
-                showPicker = false
+                save { preferences.setSlot(active, pkg) }
+                onClosePicker()
             }
         )
     }
@@ -307,7 +320,6 @@ internal fun WheelSettingsScreen(
             onDismiss = onDismissUpdateDialog,
             onUpdateNow = onStartDownload,
             onCancelDownload = onCancelDownload,
-            onGrantPermission = onGrantInstallPermission,
             onOpenGithub = { onOpenUrl(release.htmlUrl.ifBlank { UpdateManager.REPOSITORY_URL }) }
         )
     }
@@ -755,8 +767,13 @@ internal fun Rule() = HorizontalDivider(color = Divider)
 
 @Composable
 internal fun AppIcon(app: InstalledApp, size: Dp) {
-    val bitmap = remember(app.icon) { app.icon?.asImageBitmap() }
-    if (bitmap != null) Image(bitmap, null, Modifier.size(size))
+    AppIcon(app.icon, size)
+}
+
+@Composable
+internal fun AppIcon(bitmap: Bitmap?, size: Dp) {
+    val image = remember(bitmap) { bitmap?.asImageBitmap() }
+    if (image != null) Image(image, null, Modifier.size(size))
     else Image(painterResource(R.drawable.ic_brand), null, Modifier.size(size))
 }
 

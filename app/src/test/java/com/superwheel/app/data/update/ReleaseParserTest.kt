@@ -7,6 +7,17 @@ import org.junit.Test
 
 class ReleaseParserTest {
     @Test
+    fun prefersOfficialApkOverEarlierGenericAssets() {
+        val release = ReleaseParser.parseLatestRelease("""
+            {"tag_name":"v1.2.0","assets":[
+              {"name":"generic.apk","browser_download_url":"https://github.com/generic.apk","size":3},
+              {"name":"SuperWheel-v1.2.0.apk","browser_download_url":"https://github.com/SuperWheel-v1.2.0.apk","size":42}
+            ]}
+        """.trimIndent())
+        assertEquals("SuperWheel-v1.2.0.apk", release?.apkName)
+        assertEquals(42L, release?.apkSizeBytes)
+    }
+    @Test
     fun parsesReleaseAndSelectsFirstApkAsset() {
         val json = """
             {

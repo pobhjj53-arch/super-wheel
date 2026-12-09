@@ -8,17 +8,18 @@ internal class NativeIconGesture(touchSlop: Int) {
 
     data class Release(val action: Action, val sector: Int? = null)
 
-    private enum class Phase { IDLE, PRESSED, CANCELLED, OPEN }
+    private enum class Phase { IDLE, PRESSED, CANCELLED, OPEN, DRAINING }
 
     private val slopSquared = touchSlop.toFloat() * touchSlop
     private var phase = Phase.IDLE
     private var origin = Point(0f, 0f)
     private var holdAt = 0L
+    private var pendingRelease: Release? = null
     var primaryPointer: Int? = null
         private set
     var isAttached: Boolean = false
         private set
-    val isWheelOpen get() = phase == Phase.OPEN
+    val isWheelOpen get() = phase == Phase.OPEN || phase == Phase.DRAINING
     val isHoldingForWheel get() = phase == Phase.PRESSED
 
     fun setAttached(attached: Boolean): Action {
@@ -46,32 +47,60 @@ internal class NativeIconGesture(touchSlop: Int) {
     fun move(pointer: Int, point: Point, sectorAt: (Point, Point) -> Int?): Int? {
         if (pointer != primaryPointer) return null
         if (phase == Phase.PRESSED && beyondSlop(point)) phase = Phase.CANCELLED
-        return if (isWheelOpen) sectorAt(origin, point) else null
+        return if (phase == Phase.OPEN) sectorAt(origin, point) else null
     }
 
     fun secondaryDown(pointer: Int, hitsLock: Boolean): Action {
         if (primaryPointer == null || pointer == primaryPointer) return Action.NONE
         if (phase == Phase.PRESSED) phase = Phase.CANCELLED
-        if (!isWheelOpen || !hitsLock) return Action.NONE
-        setAttached(false)
+        if (phase != Phase.OPEN || !hitsLock) return Action.NONE
+        drain(Release(Action.LOCK))
         return Action.LOCK
     }
 
-    fun up(pointer: Int, point: Point, time: Long, sectorAt: (Point, Point) -> Int?): Release {
+    fun up(
+        pointer: Int,
+        point: Point,
+        time: Long,
+        hasRemainingPointers: Boolean = false,
+        sectorAt: (Point, Point) -> Int?
+    ): Release {
+        if (phase == Phase.DRAINING) {
+            return if (hasRemainingPointers) Release(Action.NONE) else endSequence()
+        }
         if (pointer != primaryPointer) return Release(Action.NONE)
         val result = when {
-            isWheelOpen -> Release(Action.DISMISS, sectorAt(origin, point))
-            phase == Phase.PRESSED && time < holdAt && !beyondSlop(point) -> Release(Action.OPEN_SETTINGS)
+            phase == Phase.OPEN -> Release(Action.DISMISS, sectorAt(origin, point))
+            // Event time is authoritative if UP beats the main-thread hold callback.
+            phase == Phase.PRESSED && time >= holdAt -> Release(Action.DISMISS, sectorAt(origin, point))
+            phase == Phase.PRESSED && !beyondSlop(point) -> Release(Action.OPEN_SETTINGS)
             else -> Release(Action.NONE)
+        }
+        if (hasRemainingPointers) {
+            drain(result)
+            return Release(Action.NONE)
         }
         reset()
         return result
     }
 
-    fun cancel(): Action {
-        val action = if (isWheelOpen) Action.DISMISS else Action.NONE
+    fun cancel(): Release {
+        if (phase == Phase.DRAINING) return endSequence()
+        val action = if (phase == Phase.OPEN) Action.DISMISS else Action.NONE
         reset()
-        return action
+        return Release(action)
+    }
+
+    private fun drain(result: Release) {
+        primaryPointer = null
+        phase = Phase.DRAINING
+        pendingRelease = result
+    }
+
+    private fun endSequence(): Release {
+        val result = pendingRelease ?: Release(Action.NONE)
+        reset()
+        return result
     }
 
     private fun beyondSlop(point: Point): Boolean {
@@ -83,5 +112,6 @@ internal class NativeIconGesture(touchSlop: Int) {
     private fun reset() {
         primaryPointer = null
         phase = Phase.IDLE
+        pendingRelease = null
     }
 }
