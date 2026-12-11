@@ -86,7 +86,7 @@ internal fun AppPickerSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Sheet,
         contentColor = Ink,
-        scrimColor = Color(0x610B1915)
+        scrimColor = ModalScrim
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -208,7 +208,7 @@ private fun AppCell(
                     .background(Accent),
                 contentAlignment = Alignment.Center
             ) {
-                Glyph(Mark.CHECK, Color.White, Modifier.size(15.dp))
+                Glyph(Mark.CHECK, OnAccent, Modifier.size(15.dp))
             }
         }
     }

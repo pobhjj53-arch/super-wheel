@@ -23,12 +23,19 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import java.util.function.Consumer
 
 class TransparentWheelActivity : ComponentActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var rootFrame: FrameLayout? = null
     private var wheelView: WheelOverlayView? = null
     private var enterPreDraw: OneShotPreDrawListener? = null
+    private var presentationActive = false
+    private var observingBlur = false
+    private var blurRadius = 0
+    private val blurListener = Consumer<Boolean> {
+        if (observingBlur && presentationActive) refreshBackdrop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,8 +60,10 @@ class TransparentWheelActivity : ComponentActivity() {
                 finishWithoutAnimation()
             }
             onSector = { index ->
-                val pkg = wheelApp.config.value.packages.getOrNull(index)
+                val config = wheelApp.config.value
+                val pkg = config.packages.getOrNull(index)?.takeIf { index in 0 until config.count }
                 if (pkg != null) {
+                    if (config.haptics) wheelConfirmHaptic()
                     val activity = this@TransparentWheelActivity
                     val app = wheelApp.pinnedCatalog.value.byPackage[pkg]
                     val launched = if (app != null) AppLauncher.launch(activity, app) else AppLauncher.launch(activity, pkg)
@@ -85,6 +94,8 @@ class TransparentWheelActivity : ComponentActivity() {
 
         scope.launch {
             wheelApp.awaitConfig()
+            if (isFinishing) return@launch
+            wheel.bind(wheelApp.config.value, wheelApp.pinnedCatalog.value)
             resetPresentation(wheel)
             combine(wheelApp.config, wheelApp.pinnedCatalog) { config, apps -> config to apps }
                 .collect { (config, apps) -> wheel.bind(config, apps) }
@@ -99,19 +110,50 @@ class TransparentWheelActivity : ComponentActivity() {
             finishWithoutAnimation()
             return
         }
-        wheelView?.let(::resetPresentation)
+        if (presentationActive) wheelView?.let(::resetPresentation)
     }
 
     private fun resetPresentation(wheel: WheelOverlayView) {
         enterPreDraw?.removeListener()
         wheel.onCollapsed()
         wheel.touchEnabled = false
-        val scrimAlpha = if (intent.getBooleanExtra(EXTRA_IN_APP_PREVIEW, false)) 150 else 60
-        rootFrame?.setBackgroundColor(Color.argb(scrimAlpha, 10, 26, 24))
+        presentationActive = true
+        refreshBackdrop()
         enterPreDraw = wheel.doOnPreDraw {
             enterPreDraw = null
             wheel.playEnterAnimation()
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (isFinishing) return
+        if (Build.VERSION.SDK_INT >= 31) {
+            observingBlur = true
+            windowManager.addCrossWindowBlurEnabledListener(mainExecutor, blurListener)
+        }
+        if (presentationActive) refreshBackdrop()
+    }
+
+    override fun onStop() {
+        if (Build.VERSION.SDK_INT >= 31 && observingBlur) {
+            observingBlur = false
+            windowManager.removeCrossWindowBlurEnabledListener(blurListener)
+        }
+        applyBlur(0)
+        super.onStop()
+    }
+
+    private fun refreshBackdrop() {
+        val radius = if (observingBlur) windowManager.wheelBlurRadius(resources.displayMetrics.density) else 0
+        applyBlur(radius)
+        rootFrame?.setBackgroundColor(wheelScrim(radius > 0, intent.getBooleanExtra(EXTRA_IN_APP_PREVIEW, false)))
+    }
+
+    private fun applyBlur(radius: Int) {
+        if (blurRadius == radius) return
+        blurRadius = radius
+        window.attributes = window.attributes.apply { setWheelBlur(radius) }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -120,6 +162,8 @@ class TransparentWheelActivity : ComponentActivity() {
     }
 
     private fun finishWithoutAnimation() {
+        presentationActive = false
+        applyBlur(0)
         finish()
         disableTransitionAnimation()
     }

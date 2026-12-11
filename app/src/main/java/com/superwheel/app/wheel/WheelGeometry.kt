@@ -43,9 +43,11 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
     }
 
     /** Keep the gesture relative to the initial finger, even when the wheel is clamped away from it. */
-    fun sectorForSwipe(start: Point, current: Point, count: Int, maxDeadZone: Float): Int? {
+    fun sectorForSwipe(
+        start: Point, current: Point, count: Int, density: Float, screenLeft: Float, screenRight: Float
+    ): Int? {
         if (radius <= 0f) return null
-        return Companion.sectorForSwipe(start, current, count, min(innerRadius, maxDeadZone))
+        return Companion.sectorForSwipe(start, current, count, density, screenLeft, screenRight)
     }
 
     fun pointAt(index: Int, count: Int, distance: Float): Point {
@@ -62,15 +64,15 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
     fun topActionTarget(safe: Bounds, density: Float): WheelCapsuleTarget? {
         val hitHalfWidth = (CAPSULE_WIDTH / 2 + CAPSULE_TOUCH_PADDING) * density
         val hitHalfHeight = (CAPSULE_HEIGHT / 2 + CAPSULE_TOUCH_PADDING) * density
-        if (radius <= 0f || safe.width < 2 * hitHalfWidth) return null
+        val margin = CAPSULE_EDGE_MARGIN * density
+        if (radius <= 0f || safe.width < 2 * (hitHalfWidth + margin)) return null
         val visualRadius = radius * (1 + GLOW_OUTSET_RATIO)
         val top = center.y - visualRadius
         val bottom = center.y + visualRadius
         val clear = hitHalfHeight + CAPSULE_GAP * density
-        val margin = CAPSULE_EDGE_MARGIN * density
         val above = top - clear
         val below = bottom + clear
-        val x = (safe.left + safe.right) / 2
+        val x = center.x.coerceIn(safe.left + margin + hitHalfWidth, safe.right - margin - hitHalfWidth)
         val y = when {
             above - hitHalfHeight >= safe.top + margin -> above
             below + hitHalfHeight <= safe.bottom - margin -> below
@@ -83,13 +85,22 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
     }
 
     companion object {
-        internal fun sectorForSwipe(start: Point, current: Point, count: Int, deadZone: Float): Int? {
+        internal fun sectorForSwipe(
+            start: Point, current: Point, count: Int, density: Float, screenLeft: Float, screenRight: Float
+        ): Int? {
             if (count <= 0) return null
             val dx = current.x - start.x
             val dy = current.y - start.y
+            val edgeDistance = 48f * density
+            val towardsEdge = (dx < 0f && start.x - screenLeft < edgeDistance) ||
+                (dx > 0f && screenRight - start.x < edgeDistance)
+            val deadZone = (if (towardsEdge) 15f else 24f) * density
             if (hypot(dx, dy) <= deadZone) return null
             return sectorInDirection(dx, dy, count)
         }
+
+        internal fun reachableRadius(edge: Float, density: Float, size: Int): Float =
+            min(edge, 210f * density) * size / 100f
 
         private fun sectorInDirection(dx: Float, dy: Float, count: Int): Int {
             val angle = atan2(dx.toDouble(), -dy.toDouble()) * 180 / PI

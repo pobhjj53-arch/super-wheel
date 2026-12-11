@@ -135,7 +135,7 @@ class NativeIconGestureTest {
     }
 
     private fun sector(origin: Point, pointer: Point): Int? =
-        geometry.sectorForSwipe(origin, pointer, 8, 24f)
+        geometry.sectorForSwipe(origin, pointer, 8, density = 1f, screenLeft = 0f, screenRight = 360f)
 
     private fun hold() {
         gesture.down(7, start, 1000, 180)

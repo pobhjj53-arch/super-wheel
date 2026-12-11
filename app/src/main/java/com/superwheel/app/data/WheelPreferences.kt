@@ -15,7 +15,10 @@ import kotlinx.coroutines.flow.map
 import java.io.IOException
 
 enum class WheelStyle(val title: String) {
-    LIGHT("浅色液态玻璃"), DARK("深色磨砂玻璃"), NEON("霓虹微光")
+    LIGHT("浅色液态玻璃"), DARK("深色磨砂玻璃"), NEON("霓虹微光"), AUTO("跟随系统");
+
+    internal fun resolve(systemDark: Boolean): WheelStyle =
+        if (this == AUTO) (if (systemDark) DARK else LIGHT) else this
 }
 
 val slotCounts = listOf(4, 6, 8, 10, 12)
@@ -31,7 +34,8 @@ data class WheelConfig(
     val wheelLocked: Boolean = false,
     val holdMs: Int = 180,
     val slotsInitialized: Boolean = false,
-    val packages: List<String?> = List(12) { null }
+    val packages: List<String?> = List(12) { null },
+    val haptics: Boolean = true
 )
 
 internal fun WheelConfig.activePackages(): Set<String> = packages.take(count).filterNotNull().toSet()
@@ -50,6 +54,7 @@ class WheelPreferences internal constructor(private val store: DataStore<Prefere
     private val enabled = booleanPreferencesKey("desktop_wheel_enabled")
     private val wheelLocked = booleanPreferencesKey("wheel_locked")
     private val holdMs = intPreferencesKey("hold_ms")
+    private val haptics = booleanPreferencesKey("haptics")
 
     val config = store.data.catch { error ->
         if (error is IOException) emit(emptyPreferences()) else throw error
@@ -61,6 +66,7 @@ class WheelPreferences internal constructor(private val store: DataStore<Prefere
             opacity = (p[opacity] ?: defaults.opacity).coerceIn(30, 95),
             size = (p[size] ?: defaults.size).coerceIn(60, 100),
             labels = p[labels] ?: defaults.labels,
+            haptics = p[haptics] ?: defaults.haptics,
             enabled = p[enabled] ?: defaults.enabled,
             wheelLocked = p[wheelLocked] ?: defaults.wheelLocked,
             holdMs = p[holdMs]?.takeIf(holdDurations::contains) ?: defaults.holdMs,
@@ -94,6 +100,7 @@ class WheelPreferences internal constructor(private val store: DataStore<Prefere
     suspend fun setOpacity(value: Int) = set(opacity, value)
     suspend fun setSize(value: Int) = set(size, value)
     suspend fun setLabels(value: Boolean) = set(labels, value)
+    suspend fun setHaptics(value: Boolean) = set(haptics, value)
     suspend fun setEnabled(value: Boolean) = set(enabled, value)
     suspend fun setWheelLocked(value: Boolean) = set(wheelLocked, value)
     suspend fun setHoldMs(value: Int) = set(holdMs, value)

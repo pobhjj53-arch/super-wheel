@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,8 +43,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -52,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +65,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -90,29 +95,60 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 import kotlin.math.roundToInt
 
-internal val Paper = Color(0xFFF5F8F6)
-internal val Sheet = Color(0xFFFCFDFB)
-internal val Ink = Color(0xFF112823)
-internal val MutedInk = Color(0xFF465B54)
-internal val Mint = Color(0xFFDEF2EC)
-internal val Accent = Color(0xFF007965)
-internal val Divider = Color(0xFFD6E1DC)
-internal val Well = Color(0xFFEBF0ED)
-internal val ErrorInk = Color(0xFFAA3C30)
-internal val MintSelection = Color(0xFFC6EEDD)
 internal val Corner = RoundedCornerShape(16.dp)
 
-private val scheme = lightColorScheme(
-    primary = Accent, onPrimary = Color.White, primaryContainer = Mint, onPrimaryContainer = Ink,
-    secondary = Accent, onSecondary = Color.White, secondaryContainer = Mint, onSecondaryContainer = Ink,
-    background = Paper, onBackground = Ink, surface = Sheet, onSurface = Ink,
-    surfaceVariant = Well, onSurfaceVariant = MutedInk, surfaceContainerHighest = Color(0xFFDCE8E3),
-    outline = Color(0xFF82968E), outlineVariant = Divider, error = ErrorInk
+private val lightInk = Color(0xFF112823)
+private val lightAccent = Color(0xFF007965)
+private val lightMint = Color(0xFFDEF2EC)
+private val lightScheme = lightColorScheme(
+    primary = lightAccent, onPrimary = Color.White, primaryContainer = lightMint, onPrimaryContainer = lightInk,
+    secondary = lightAccent, onSecondary = Color.White, secondaryContainer = lightMint, onSecondaryContainer = lightInk,
+    background = Color(0xFFF5F8F6), onBackground = lightInk, surface = Color(0xFFFCFDFB), onSurface = lightInk,
+    surfaceVariant = Color(0xFFEBF0ED), onSurfaceVariant = Color(0xFF465B54),
+    surfaceContainerHighest = Color(0xFFDCE8E3), outline = Color(0xFF82968E),
+    outlineVariant = Color(0xFFD6E1DC), error = Color(0xFFAA3C30)
 )
+private val darkInk = Color(0xFFE7F2EE)
+private val darkAccent = Color(0xFF4DD6B5)
+private val darkOnAccent = Color(0xFF062820)
+private val darkMint = Color(0xFF193831)
+private val darkPaper = Color(0xFF0D1513)
+private val darkScheme = darkColorScheme(
+    primary = darkAccent, onPrimary = darkOnAccent, primaryContainer = darkMint, onPrimaryContainer = darkInk,
+    secondary = darkAccent, onSecondary = darkOnAccent, secondaryContainer = darkMint, onSecondaryContainer = darkInk,
+    background = darkPaper, onBackground = darkInk, surface = Color(0xFF15211E), onSurface = darkInk,
+    surfaceVariant = Color(0xFF192823), onSurfaceVariant = Color(0xFF9EB5AD),
+    surfaceContainerLowest = darkPaper, surfaceContainerLow = Color(0xFF131E1B),
+    surfaceContainer = Color(0xFF182622), surfaceContainerHigh = Color(0xFF1D2E29),
+    surfaceContainerHighest = Color(0xFF273C35), outline = Color(0xFF6E8C81),
+    outlineVariant = Color(0xFF243631), error = Color(0xFFF28B82), onError = Color(0xFF4E1511)
+)
+
+private data class WheelThemeExtras(val selection: Color, val slotDivider: Color, val inactiveTrack: Color, val scrim: Color)
+
+private val lightExtras = WheelThemeExtras(Color(0xFFC6EEDD), Color(0xFF99B9AD), Color(0xFFD6E7E1), Color(0x610B1915))
+private val darkExtras = WheelThemeExtras(Color(0xFF203E35), Color(0xFF3D6256), Color(0xFF314B42), Color(0xA6000B08))
+private val LocalWheelExtras = staticCompositionLocalOf { lightExtras }
+
+private val Paper: Color @Composable get() = MaterialTheme.colorScheme.background
+internal val Sheet: Color @Composable get() = MaterialTheme.colorScheme.surface
+internal val Ink: Color @Composable get() = MaterialTheme.colorScheme.onSurface
+internal val MutedInk: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+internal val Mint: Color @Composable get() = MaterialTheme.colorScheme.primaryContainer
+internal val Accent: Color @Composable get() = MaterialTheme.colorScheme.primary
+internal val OnAccent: Color @Composable get() = MaterialTheme.colorScheme.onPrimary
+internal val Divider: Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
+internal val Well: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
+internal val ErrorInk: Color @Composable get() = MaterialTheme.colorScheme.error
+internal val MintSelection: Color @Composable get() = LocalWheelExtras.current.selection
+internal val ModalScrim: Color @Composable get() = LocalWheelExtras.current.scrim
 
 @Composable
 internal fun SuperWheelTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = scheme, content = content)
+    val dark = isSystemInDarkTheme()
+    CompositionLocalProvider(LocalWheelExtras provides if (dark) darkExtras else lightExtras) {
+        MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme, content = content)
+    }
 }
 
 @Composable
@@ -259,6 +295,10 @@ internal fun WheelSettingsScreen(
                 SettingsCard {
                     HoldDurationRow(config.holdMs) { duration ->
                         save { preferences.setHoldMs(duration) }
+                    }
+                    Rule()
+                    SettingSwitch("触觉反馈", "展开、滑选及确认时振动", config.haptics) {
+                        save { preferences.setHaptics(it) }
                     }
                     Rule()
                     SettingSwitch("锁定轮盘", "开启后可在桌面原生拖动图标", config.wheelLocked) {
@@ -492,7 +532,7 @@ private fun HoldDurationRow(holdMs: Int, onChange: (Int) -> Unit) {
                 ) {
                     Text(
                         "${value}ms",
-                        color = if (selected) Color.White else Ink,
+                        color = if (selected) OnAccent else Ink,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
@@ -590,7 +630,7 @@ private fun SlotAction(app: InstalledApp?, onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.width(10.dp))
-        Spacer(Modifier.height(16.dp).width(1.dp).background(Color(0xFF99B9AD)))
+        Spacer(Modifier.height(16.dp).width(1.dp).background(LocalWheelExtras.current.slotDivider))
         Spacer(Modifier.width(10.dp))
         Text(
             if (app == null) "点击绑定应用" else "点击更换应用",
@@ -642,13 +682,20 @@ private fun CountSegments(count: Int, change: (Int) -> Unit, modifier: Modifier)
             ) {
                 Text(
                     value.toString(),
-                    color = if (selected) Color.White else Ink,
+                    color = if (selected) OnAccent else Ink,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                 )
             }
         }
     }
 }
+
+private val styleChoices = listOf(
+    WheelStyle.AUTO to WheelStyle.AUTO.title,
+    WheelStyle.LIGHT to "浅色玻璃",
+    WheelStyle.DARK to "深色磨砂",
+    WheelStyle.NEON to "霓虹微光"
+)
 
 @Composable
 private fun StyleRow(current: WheelStyle, change: (WheelStyle) -> Unit) {
@@ -657,25 +704,32 @@ private fun StyleRow(current: WheelStyle, change: (WheelStyle) -> Unit) {
             Label("轮盘风格", Modifier.weight(1f))
             Text(current.title, color = Accent, style = MaterialTheme.typography.labelLarge)
         }
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            val names = listOf(
-                WheelStyle.LIGHT to "浅色玻璃",
-                WheelStyle.DARK to "深色磨砂",
-                WheelStyle.NEON to "霓虹微光"
-            )
-            names.forEach { (style, name) ->
-                val selected = current == style
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) Mint else Color.Transparent)
-                        .selectable(selected, role = Role.RadioButton) { change(style) }
-                        .padding(horizontal = 3.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(name, color = if (selected) Accent else MutedInk, style = MaterialTheme.typography.labelMedium)
+        BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+            val columns = if (maxWidth < 316.dp || LocalDensity.current.fontScale > 1.2f) 2 else 4
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                styleChoices.chunked(columns).forEach { choices ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        choices.forEach { (style, name) ->
+                            val selected = current == style
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) Mint else Color.Transparent)
+                                    .selectable(selected, role = Role.RadioButton) { change(style) }
+                                    .padding(horizontal = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    name,
+                                    color = if (selected) Accent else MutedInk,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -704,7 +758,7 @@ private fun SliderRow(
             colors = SliderDefaults.colors(
                 thumbColor = Accent,
                 activeTrackColor = Accent,
-                inactiveTrackColor = Color(0xFFD6E7E1)
+                inactiveTrackColor = LocalWheelExtras.current.inactiveTrack
             )
         )
         Text(

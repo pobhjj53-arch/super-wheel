@@ -1,6 +1,7 @@
 package com.superwheel.app.trigger
 
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
@@ -9,7 +10,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -26,6 +26,13 @@ import com.superwheel.app.wheel.Point
 import com.superwheel.app.wheel.TopAction
 import com.superwheel.app.wheel.WheelGeometry
 import com.superwheel.app.wheel.WheelOverlayView
+import com.superwheel.app.wheel.setWheelBlur
+import com.superwheel.app.wheel.wheelBlurRadius
+import com.superwheel.app.wheel.wheelConfirmHaptic
+import com.superwheel.app.wheel.wheelScrim
+import com.superwheel.app.wheel.wheelStartHaptic
+import java.util.function.Consumer
+import kotlin.math.roundToInt
 
 internal class NativeIconWheelController(
     private val service: AccessibilityService,
@@ -41,11 +48,19 @@ internal class NativeIconWheelController(
     private var host: TouchWindow? = null
     private var wheel: WheelOverlayView? = null
     private var anchor: Rect? = null
+    private var screenLeft = 0f
+    private var screenRight = 0f
+    private var accessibilityWindowId: Int? = null
     private var closing = false
     private var dispatchingTouch = false
     private var destroyPending = false
     private var enterPreDraw: OneShotPreDrawListener? = null
     private var expandedReady = false
+    private var expandedBlurRadius = 0
+    private var observingBlur = false
+    private val blurListener = Consumer<Boolean> {
+        if (observingBlur) refreshExpandedBlur()
+    }
     private var config = WheelConfig()
     private var catalog = AppCatalog.Empty
     private val params = WindowManager.LayoutParams(
@@ -80,8 +95,10 @@ internal class NativeIconWheelController(
         wheel?.bind(config, catalog)
     }
 
-    fun attach(bounds: Rect): Boolean {
+    fun attach(bounds: Rect, screen: Rect): Boolean {
         if (destroyPending) return false
+        screenLeft = screen.left.toFloat()
+        screenRight = screen.right.toFloat()
         if (anchor == bounds && host != null) return true
         if (isWheelOpen) return hasTouchWindow
         if (gesture.primaryPointer != null) {
@@ -93,9 +110,10 @@ internal class NativeIconWheelController(
         setWindowBounds(bounds)
         host?.let {
             it.visibility = View.VISIBLE
+            it.setAnchorExclusion(bounds)
             return relayout().also(gesture::setAttached)
         }
-        val next = TouchWindow(service)
+        val next = TouchWindow(service).apply { setAnchorExclusion(bounds) }
         if (windowOperation { windowManager.addView(next, params) }) {
             host = next
             gesture.setAttached(true)
@@ -111,12 +129,28 @@ internal class NativeIconWheelController(
         if (anchor == null) return
         anchor = null
         collapseOverlay()
-        host?.visibility = View.GONE
-        val hiddenFlags = BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        if (params.flags != hiddenFlags) {
-            params.flags = hiddenFlags
-            relayout()
+        host?.apply {
+            setAnchorExclusion(null)
+            visibility = View.GONE
         }
+        params.flags = BASE_FLAGS or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        params.width = 1
+        params.height = 1
+        params.x = 0
+        params.y = 0
+        params.setWheelBlur(0)
+        relayout()
+    }
+
+    fun ownsAccessibilityWindow(id: Int): Boolean {
+        if (id < 0 || id == Int.MAX_VALUE) return false
+        if (accessibilityWindowId == null) {
+            val info = host?.createAccessibilityNodeInfo() ?: return false
+            accessibilityWindowId = info.windowId.takeIf { it >= 0 && it != Int.MAX_VALUE }
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < 33) info.recycle()
+        }
+        return id == accessibilityWindowId
     }
 
     fun destroyWindow() {
@@ -133,6 +167,7 @@ internal class NativeIconWheelController(
         collapseOverlay()
         val previous = host
         host = null
+        accessibilityWindowId = null
         wheel = null
         anchor = null
         if (previous != null) windowOperation { windowManager.removeView(previous) }
@@ -165,9 +200,17 @@ internal class NativeIconWheelController(
         params.y = 0
         params.width = WindowManager.LayoutParams.MATCH_PARENT
         params.height = WindowManager.LayoutParams.MATCH_PARENT
+        expandedBlurRadius = windowManager.wheelBlurRadius(service.resources.displayMetrics.density)
+        params.setWheelBlur(expandedBlurRadius)
+        container.setAnchorExclusion(null)
         // Changing LayoutParams keeps the original Window and input channel, including pointer 0.
         if (!relayout()) return
-        container.setBackgroundColor(android.graphics.Color.argb(66, 10, 26, 24))
+        container.setBackgroundColor(wheelScrim(expandedBlurRadius > 0))
+        if (config.haptics) container.wheelStartHaptic()
+        if (Build.VERSION.SDK_INT >= 31) {
+            observingBlur = true
+            windowManager.addCrossWindowBlurEnabledListener(service.mainExecutor, blurListener)
+        }
         overlay.visibility = View.VISIBLE
         ViewCompat.requestApplyInsets(overlay)
         enterPreDraw = overlay.doOnPreDraw {
@@ -181,20 +224,35 @@ internal class NativeIconWheelController(
         val bounds = anchor ?: return
         collapseOverlay()
         setWindowBounds(bounds)
+        host?.setAnchorExclusion(bounds)
         relayout()
         onGestureFinished()
     }
 
     private fun collapseOverlay() {
+        if (Build.VERSION.SDK_INT >= 31 && observingBlur) {
+            observingBlur = false
+            windowManager.removeCrossWindowBlurEnabledListener(blurListener)
+        }
+        expandedBlurRadius = 0
         enterPreDraw?.removeListener()
         enterPreDraw = null
         expandedReady = false
         closing = false
-        host?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        host?.setBackgroundColor(Color.TRANSPARENT)
         wheel?.let {
             it.onCollapsed()
             it.visibility = View.GONE
         }
+    }
+
+    private fun refreshExpandedBlur() {
+        val container = host ?: return
+        val radius = windowManager.wheelBlurRadius(service.resources.displayMetrics.density)
+        if (radius == expandedBlurRadius) return
+        expandedBlurRadius = radius
+        params.setWheelBlur(radius)
+        if (relayout()) container.setBackgroundColor(wheelScrim(radius > 0))
     }
 
     private fun dismiss() {
@@ -216,6 +274,7 @@ internal class NativeIconWheelController(
         if (pkg == null) {
             dismiss()
         } else {
+            if (config.haptics) host?.wheelConfirmHaptic()
             hideAnchor()
             openApp(pkg)
         }
@@ -226,17 +285,27 @@ internal class NativeIconWheelController(
             hideAnchor()
             return
         }
-        host?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        if (config.haptics) host?.wheelConfirmHaptic()
         destroyWindow()
         lockWheel()
     }
 
     private fun setWindowBounds(bounds: Rect) {
         params.flags = BASE_FLAGS
+        params.setWheelBlur(0)
         params.x = bounds.left
         params.y = bounds.top
         params.width = bounds.width()
         params.height = bounds.height()
+    }
+
+    private fun TouchWindow.setAnchorExclusion(bounds: Rect?) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val rects = if (bounds == null) emptyList() else {
+            val maxHeight = (200f * resources.displayMetrics.density).roundToInt()
+            listOf(Rect(0, 0, bounds.width(), minOf(bounds.height(), maxHeight)))
+        }
+        ViewCompat.setSystemGestureExclusionRects(this, rects)
     }
 
     private fun relayout(): Boolean {
@@ -261,9 +330,9 @@ internal class NativeIconWheelController(
     }
 
     private fun sectorAt(start: Point, current: Point): Int? {
-        if (expandedReady) return wheel?.sectorForSwipe(start, current)
-        val deadZone = 24 * service.resources.displayMetrics.density
-        return WheelGeometry.sectorForSwipe(start, current, config.count, deadZone)
+        if (expandedReady) return wheel?.sectorForSwipe(start, current, screenLeft, screenRight)
+        val density = service.resources.displayMetrics.density
+        return WheelGeometry.sectorForSwipe(start, current, config.count, density, screenLeft, screenRight)
     }
 
     private fun finishGesture(result: NativeIconGesture.Release) {

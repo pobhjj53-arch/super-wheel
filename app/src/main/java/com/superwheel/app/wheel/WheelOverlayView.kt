@@ -18,7 +18,6 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Bundle
 import android.util.TypedValue
-import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -44,13 +43,12 @@ class WheelOverlayView(
 ) : View(context) {
     private var config = WheelConfig()
     private var slots: List<InstalledApp?> = List(config.count) { null }
-    private val density = resources.displayMetrics.density
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var density = resources.displayMetrics.density
+    private var touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var selected: Int? = null
     private var lift = 1f
     private var aimAnimator: ValueAnimator? = null
     private var transitionAnimator: ValueAnimator? = null
-    private var revealScale = 1f
     private var revealAlpha = if (preview) 1f else 0f
     private var isClosing = false
     private var press: Point? = null
@@ -107,9 +105,9 @@ class WheelOverlayView(
         return cachedSettingsTarget?.hits(local) == true
     }
 
-    fun sectorForSwipe(start: Point, current: Point): Int? {
+    fun sectorForSwipe(start: Point, current: Point, screenLeft: Float, screenRight: Float): Int? {
         ensureGeometry()
-        return cachedGeometry.sectorForSwipe(start, current, config.count, 24 * density)
+        return cachedGeometry.sectorForSwipe(start, current, config.count, density, screenLeft, screenRight)
     }
 
     private fun invalidateGeometryCache() {
@@ -148,7 +146,7 @@ class WheelOverlayView(
                 (height - safeBottom).toFloat().coerceAtLeast(safeTop.toFloat())
             )
             val edge = min(safe.width, safe.height) / 2f
-            val radius = edge * config.size / 100f
+            val radius = WheelGeometry.reachableRadius(edge, density, config.size)
             val center = screenAnchor?.let {
                 getLocationOnScreen(screenLocation)
                 Point(it.x - screenLocation[0], it.y - screenLocation[1])
@@ -172,7 +170,9 @@ class WheelOverlayView(
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        renderer.updateFontScale(newConfig.fontScale)
+        density = resources.displayMetrics.density
+        touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        renderer.updateConfiguration(density, newConfig.fontScale)
         invalidateGeometryCache()
         invalidate()
     }
@@ -186,7 +186,6 @@ class WheelOverlayView(
         ensureGeometry()
         pivotX = cachedGeometry.center.x
         pivotY = cachedGeometry.center.y
-        revealScale = 1f
         revealAlpha = 1f
         if (!ValueAnimator.areAnimatorsEnabled()) {
             scaleX = 1f
@@ -257,8 +256,9 @@ class WheelOverlayView(
         aimAnimator?.dispose()
         aimAnimator = null
         lift = 1f
-        if (index != null && haptic) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        if (index != null && haptic && config.haptics) wheelTickHaptic()
         if (index != null && animate && ValueAnimator.areAnimatorsEnabled() && isShown) {
+            lift = 0f
             aimAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 180L
                 interpolator = OvershootInterpolator(.85f)
@@ -290,18 +290,16 @@ class WheelOverlayView(
 
         if (geometry.radius <= 0f) return
 
-        canvas.save()
-        if (revealScale != 1f) {
-            canvas.scale(revealScale, revealScale, geometry.center.x, geometry.center.y)
-        }
-        renderer.draw(canvas, geometry, config, slots, selected, lift, revealAlpha, topAction)
-        canvas.restore()
+        val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
+        val style = config.style.resolve(systemDark)
+        renderer.draw(canvas, geometry, style, config, slots, selected, lift, revealAlpha, topAction)
 
         if (!preview && settingsTarget != null) {
             renderer.drawTopActionCapsule(
                 canvas,
                 settingsTarget.button,
-                config.style,
+                style,
                 settingsPressed,
                 revealAlpha,
                 topAction
@@ -365,7 +363,7 @@ class WheelOverlayView(
                     settingsPressed = false
                     invalidate()
                     if (fire) {
-                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        if (config.haptics) wheelConfirmHaptic()
                         performClick()
                         onTopAction()
                     }
@@ -407,7 +405,6 @@ class WheelOverlayView(
         scaleX = 1f
         scaleY = 1f
         alpha = if (preview) 1f else 0f
-        revealScale = 1f
         revealAlpha = if (preview) 1f else 0f
         isClosing = false
         touchEnabled = true
@@ -538,7 +535,7 @@ private class WheelRenderer(private val context: Context, private val preview: B
     private val brand = context.getDrawable(R.drawable.ic_brand)!!.mutate()
     private val settingsIcon = context.getDrawable(R.drawable.ic_settings)!!.mutate()
     private val lockIcon = context.getDrawable(R.drawable.ic_lock)!!.mutate()
-    private val density = context.resources.displayMetrics.density
+    private var density = context.resources.displayMetrics.density
     private val bold = Typeface.create("sans-serif", Typeface.BOLD)
     private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private var fontScale = context.resources.configuration.fontScale.coerceIn(.9f, 1.25f)
@@ -553,7 +550,8 @@ private class WheelRenderer(private val context: Context, private val preview: B
         prepareText()
     }
 
-    fun updateFontScale(scale: Float) {
+    fun updateConfiguration(density: Float, scale: Float) {
+        this.density = density
         fontScale = scale.coerceIn(.9f, 1.25f)
         capsuleLayout = null
         prepareText()
@@ -651,12 +649,12 @@ private class WheelRenderer(private val context: Context, private val preview: B
         capsuleBottom = bottom
         capsuleStyle = style
         val topColor = when (style) {
-            WheelStyle.LIGHT -> 0xfaffffff.toInt()
+            WheelStyle.LIGHT, WheelStyle.AUTO -> 0xfaffffff.toInt()
             WheelStyle.DARK -> 0xf2354d4f.toInt()
             WheelStyle.NEON -> 0xf2163a44.toInt()
         }
         val bottomColor = when (style) {
-            WheelStyle.LIGHT -> 0xf2d3f3ea.toInt()
+            WheelStyle.LIGHT, WheelStyle.AUTO -> 0xf2d3f3ea.toInt()
             WheelStyle.DARK -> 0xea1c2e30.toInt()
             WheelStyle.NEON -> 0xea0b222a.toInt()
         }
@@ -674,12 +672,8 @@ private class WheelRenderer(private val context: Context, private val preview: B
     ) {
         val p = palette(style)
         val corner = bounds.height / 2
-        val cx = (bounds.left + bounds.right) / 2f
         val cy = bounds.top + corner
         val shader = ensureCapsuleShader(bounds.top, bounds.bottom, style)
-
-        canvas.save()
-        if (pressed) canvas.scale(0.94f, 0.94f, cx, cy)
 
         fill(tint(0x26112e26, .16f * alphaFactor))
         canvas.drawRoundRect(
@@ -688,6 +682,10 @@ private class WheelRenderer(private val context: Context, private val preview: B
         )
         gradient(shader, alphaFactor)
         canvas.drawRoundRect(bounds.left, bounds.top, bounds.right, bounds.bottom, corner, corner, paint)
+        if (pressed) {
+            fill(tint(p.accent, .13f * alphaFactor))
+            canvas.drawRoundRect(bounds.left, bounds.top, bounds.right, bounds.bottom, corner, corner, paint)
+        }
 
         val borderColor = if (style == WheelStyle.NEON) tint(p.rim, .85f * alphaFactor) else tint(p.rim, .92f * alphaFactor)
         stroke(borderColor, density)
@@ -721,12 +719,12 @@ private class WheelRenderer(private val context: Context, private val preview: B
         )
         actionIcon.draw(canvas)
         canvas.drawText(label, left + iconSize + gap, cy - layout.centerOffset, paint)
-        canvas.restore()
     }
 
     fun draw(
         canvas: Canvas,
         geometry: WheelGeometry,
+        style: WheelStyle,
         config: WheelConfig,
         slots: List<InstalledApp?>,
         selected: Int?,
@@ -735,9 +733,9 @@ private class WheelRenderer(private val context: Context, private val preview: B
         topAction: TopAction
     ) {
         if (geometry.radius <= 0f) return
-        val p = palette(config.style)
+        val p = palette(style)
         val hub = geometry.hubRatio * 100f
-        ensureWheelShaders(p, config.style, config.opacity, hub)
+        ensureWheelShaders(p, style, config.opacity, hub)
 
         canvas.save()
         canvas.translate(geometry.center.x, geometry.center.y)
@@ -763,7 +761,7 @@ private class WheelRenderer(private val context: Context, private val preview: B
         }
         stroke(tint(p.rim, .42f * alphaFactor), .45f)
         canvas.drawCircle(0f, 0f, 98.1f, paint)
-        stroke(tint(p.rim, .96f * alphaFactor), if (config.style == WheelStyle.NEON) 1.9f else 1.08f)
+        stroke(tint(p.rim, .96f * alphaFactor), if (style == WheelStyle.NEON) 1.9f else 1.08f)
         neonRimShader?.let {
             paint.shader = it
             paint.alpha = (255 * alphaFactor).roundToInt().coerceIn(0, 255)
@@ -775,8 +773,6 @@ private class WheelRenderer(private val context: Context, private val preview: B
             val dx = directions.centerX[selected]
             val dy = directions.centerY[selected]
             val offset = 4.0f * lift
-            canvas.save()
-            canvas.translate(dx * offset, dy * offset)
             wedge(angle - sweep / 2 + .55f, sweep - 1.1f, hub - 2.8f)
             gradient(activeWedgeShader!!, alphaFactor)
             canvas.drawPath(slice, paint)
@@ -786,14 +782,14 @@ private class WheelRenderer(private val context: Context, private val preview: B
             }
             stroke(tint(if (preview) p.accent else p.rim, .94f * alphaFactor), .9f)
             canvas.drawPath(slice, paint)
-            drawSlot(canvas, slots[selected], labels.slots[selected], p, dx * 72f, dy * 72f, config, alphaFactor)
+            drawSlot(canvas, slots[selected], labels.slots[selected], p, dx * 72f, dy * 72f, config, alphaFactor,
+                iconScale = 1f + .12f * lift, iconOffsetX = dx * offset, iconOffsetY = dy * offset)
             if (preview) {
                 canvas.save()
                 canvas.translate(dx * 72f + 19, dy * 72f - 6)
                 pencil(canvas, p.accent)
                 canvas.restore()
             }
-            canvas.restore()
         }
         for (index in 0 until config.count) {
             if (index != selected) {
@@ -813,7 +809,10 @@ private class WheelRenderer(private val context: Context, private val preview: B
         x: Float,
         y: Float,
         config: WheelConfig,
-        alphaFactor: Float
+        alphaFactor: Float,
+        iconScale: Float = 1f,
+        iconOffsetX: Float = 0f,
+        iconOffsetY: Float = 0f
     ) {
         val size = when (config.count) {
             12 -> 17f
@@ -829,9 +828,10 @@ private class WheelRenderer(private val context: Context, private val preview: B
             return
         }
         val iconY = if (config.labels) y - 3.3f else y
-        icon(canvas, app.icon, x, iconY, size, alphaFactor)
+        icon(canvas, app.icon, x + iconOffsetX, iconY + iconOffsetY, size * iconScale, alphaFactor)
         if (config.labels && label != null) {
-            text(canvas, label, x, iconY + size / 2 + 2.9f, tint(p.ink, alphaFactor))
+            // Leave room for the selected icon to grow toward the label.
+            text(canvas, label, x, iconY + size / 2 + 6f, tint(p.ink, alphaFactor))
         }
     }
 
@@ -962,7 +962,7 @@ private class WheelRenderer(private val context: Context, private val preview: B
     }
 
     private fun palette(style: WheelStyle) = when (style) {
-        WheelStyle.LIGHT -> lightGlass
+        WheelStyle.LIGHT, WheelStyle.AUTO -> lightGlass
         WheelStyle.DARK -> darkGlass
         WheelStyle.NEON -> neonGlass
     }

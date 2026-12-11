@@ -105,9 +105,26 @@ class WheelGeometryTest {
         val safe = Bounds(10f, 30f, 370f, 740f)
         val anchored = WheelGeometry(Point(260f, 420f), 125f)
         val target = requireNotNull(anchored.topActionTarget(safe, 1f))
-        assertEquals(190f, (target.button.left + target.button.right) / 2, 0f)
+        assertEquals(anchored.center.x, (target.button.left + target.button.right) / 2, 0f)
         assertTrue(target.hitArea.top >= safe.top + 6f)
         assertTrue(target.hitArea.bottom < anchored.center.y - anchored.radius * 1.14f)
+    }
+
+    @Test
+    fun topActionClampsOnBothSidesWithMarginForItsFullHitArea() {
+        val safe = Bounds(30f, 20f, 790f, 360f)
+        val left = requireNotNull(WheelGeometry(Point(50f, 220f), 65f).topActionTarget(safe, 1f))
+        val right = requireNotNull(WheelGeometry(Point(770f, 220f), 65f).topActionTarget(safe, 1f))
+        assertEquals(36f, left.hitArea.left, 0f)
+        assertEquals(784f, right.hitArea.right, 0f)
+        assertNull(WheelGeometry(Point(60f, 220f), 65f).topActionTarget(safe.copy(right = 161f), 1f))
+    }
+
+    @Test
+    fun reachableRadiusCapsPhysicalSizeBeforeApplyingUserScale() {
+        assertEquals(504f, WheelGeometry.reachableRadius(900f, 3f, 80), 0f)
+        assertEquals(420f, WheelGeometry.reachableRadius(900f, 2f, 100), 0f)
+        assertEquals(120f, WheelGeometry.reachableRadius(150f, 2f, 80), 0f)
     }
 
     @Test
@@ -161,10 +178,27 @@ class WheelGeometryTest {
         val origin = Point(357f, 704f)
         val fitted = WheelGeometry.fitForTopAction(origin, Bounds(0f, 24f, 360f, 740f), 133f, 1f)
         assertTrue(fitted.center.x < origin.x && fitted.center.y < origin.y)
-        assertNull(fitted.sectorForSwipe(origin, Point(353f, 704f), 8, 24f))
-        assertEquals(0, fitted.sectorForSwipe(origin, Point(357f, 650f), 8, 24f))
-        assertEquals(4, fitted.sectorForSwipe(origin, Point(357f, 732f), 8, 24f))
-        assertEquals(6, fitted.sectorForSwipe(origin, Point(305f, 704f), 8, 24f))
+        assertNull(fitted.sectorForSwipe(origin, Point(353f, 704f), 8, 1f, 0f, 360f))
+        assertEquals(0, fitted.sectorForSwipe(origin, Point(357f, 650f), 8, 1f, 0f, 360f))
+        assertEquals(4, fitted.sectorForSwipe(origin, Point(357f, 732f), 8, 1f, 0f, 360f))
+        assertEquals(6, fitted.sectorForSwipe(origin, Point(305f, 704f), 8, 1f, 0f, 360f))
+    }
+
+    @Test
+    fun swipeDeadZoneShrinksOnlyWhenMovingOutwardFromWithin48DpOfEitherEdge() {
+        fun swipe(x: Float, dx: Float, dy: Float = 0f): Int? =
+            WheelGeometry.sectorForSwipe(Point(x, 0f), Point(x + dx, dy), 8, 2f, 10f, 730f)
+
+        assertNull(swipe(60f, -30f)) // 15dp is still inside the dead zone
+        assertEquals(6, swipe(60f, -31f))
+        assertEquals(2, swipe(680f, 31f))
+        assertNull(swipe(60f, 31f))
+        assertNull(swipe(680f, -31f))
+        assertNull(swipe(60f, 0f, 31f))
+        assertNull(swipe(106f, -31f)) // Exactly 48dp from the left edge
+        assertNull(swipe(634f, 31f)) // Exactly 48dp from the right edge
+        assertNull(swipe(360f, 48f))
+        assertEquals(2, swipe(360f, 49f))
     }
 
     private fun polar(degrees: Double, distance: Float = 75f): Point {
