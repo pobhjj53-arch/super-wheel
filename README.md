@@ -3,7 +3,7 @@
 一款安卓快捷启动轮盘应用。单击原生「超级轮盘」图标进入设置。开启无障碍服务后，按住桌面图标展开半透明液态玻璃轮盘，手指滑向应用后松手即可打开。
 
 <p align="center">
-  <img src="design/icon_v2/app_icon_master.png" width="128" alt="超级轮盘图标" />
+  <img src="design/icon_v3/app_icon_master.png" width="128" alt="超级轮盘 · 冰蓝风轮" />
 </p>
 
 ## 流光玻璃编辑器

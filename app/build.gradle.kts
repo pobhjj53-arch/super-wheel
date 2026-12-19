@@ -12,8 +12,8 @@ android {
         applicationId = "com.superwheel.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.5.3"
+        versionCode = 11
+        versionName = "1.5.4"
 
         buildConfigField("String", "GITHUB_OWNER", "\"pobhjj53-arch\"")
         buildConfigField("String", "GITHUB_REPO", "\"super-wheel\"")
