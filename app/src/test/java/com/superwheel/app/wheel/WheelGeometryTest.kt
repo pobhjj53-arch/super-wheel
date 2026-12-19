@@ -174,10 +174,37 @@ class WheelGeometryTest {
     }
 
     @Test
-    fun swipeUsesFingerOriginEvenWhenWheelCenterIsClampedAwayFromIcon() {
+    fun k30PressesKeepExactCentersAndFitTheVisibleRing() {
+        val safe = Bounds(0f, 77f, 1080f, 2268f)
+        for (x in listOf(437f, 540.5f, 643f)) {
+            for (y in listOf(1256f, 1410.5f, 1545f, 1638f)) {
+                val down = Point(x, y)
+                val result = WheelGeometry.atTouch(down, safe, 540f, 2.75f)
+                assertEquals(down, result.center)
+                assertTrue(result.radius > 400f)
+                assertTrue(x - result.radius >= 0 && x + result.radius <= 1080)
+                assertTrue(result.topActionTarget(safe, 2.75f) != null)
+                assertEquals(324f, WheelGeometry.atTouch(down, safe, 324f, 2.75f).radius, 0f)
+            }
+        }
+    }
+
+    @Test
+    fun landscapeReservesLockSpaceWithoutShiftingTheFinger() {
+        val safe = Bounds(30f, 24f, 780f, 360f)
+        val down = Point(405f, 192f)
+        val result = WheelGeometry.atTouch(down, safe, 168f, 1f)
+        assertEquals(down, result.center)
+        assertTrue(result.radius > 0f)
+        assertTrue(result.topActionTarget(safe, 1f) != null)
+    }
+
+    @Test
+    fun swipeUsesFingerOriginEvenAtTheScreenEdge() {
         val origin = Point(357f, 704f)
-        val fitted = WheelGeometry.fitForTopAction(origin, Bounds(0f, 24f, 360f, 740f), 133f, 1f)
-        assertTrue(fitted.center.x < origin.x && fitted.center.y < origin.y)
+        val fitted = WheelGeometry.atTouch(origin, Bounds(0f, 24f, 360f, 740f), 133f, 1f)
+        assertEquals(origin, fitted.center)
+        assertTrue(fitted.radius > 0f)
         assertNull(fitted.sectorForSwipe(origin, Point(353f, 704f), 8, 1f, 0f, 360f))
         assertEquals(0, fitted.sectorForSwipe(origin, Point(357f, 650f), 8, 1f, 0f, 360f))
         assertEquals(4, fitted.sectorForSwipe(origin, Point(357f, 732f), 8, 1f, 0f, 360f))

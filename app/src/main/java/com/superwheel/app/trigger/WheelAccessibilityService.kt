@@ -423,7 +423,7 @@ class WheelAccessibilityService : AccessibilityService() {
                 val hit = Rect()
                 node.getBoundsInScreen(hit)
                 if (!screen.contains(hit) || hit.width() < minPx || hit.height() < minPx) continue
-                return iconTarget(hit.left, hit.top, hit.width(), hit.height(), density, !node.text.isNullOrEmpty())
+                return iconTarget(hit.left, hit.top, hit.width(), hit.height(), density)
             }
         } finally {
             matches.forEach { it.release() }

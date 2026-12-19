@@ -20,6 +20,20 @@ class NativeIconGestureTest {
     private val lock = requireNotNull(geometry.topActionTarget(Bounds(0f, 24f, 400f, 800f), 1f))
 
     @Test
+    fun newPressUsesItsOwnDownPointDespiteJitterAndOtherPointers() {
+        for (down in listOf(Point(455.25f, 1620f), Point(625f, 1280.75f))) {
+            gesture.down(7, down, 1000, 180)
+            gesture.move(7, down.copy(x = down.x + 4f), ::sector)
+            assertEquals(Action.OPEN_WHEEL, gesture.hold(1180))
+            gesture.secondaryDown(8, hitsLock = false)
+            assertEquals(down, gesture.origin)
+            assertEquals(2, gesture.move(7, down.copy(x = down.x + 90f), ::sector))
+            assertEquals(down, gesture.origin)
+            gesture.cancel()
+        }
+    }
+
+    @Test
     fun quickTapOpensSettingsAndCannotExpandAfterRelease() {
         gesture.down(7, start, 1000, 180)
         assertEquals(Release(Action.OPEN_SETTINGS), gesture.up(7, Point(204f, 404f), 1150, sectorAt = ::sector))

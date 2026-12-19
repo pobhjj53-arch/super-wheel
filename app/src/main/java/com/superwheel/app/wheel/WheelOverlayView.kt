@@ -158,11 +158,14 @@ class WheelOverlayView(
             )
             val edge = min(safe.width, safe.height) / 2f
             val radius = WheelGeometry.reachableRadius(edge, density, config.size)
-            val center = screenAnchor?.let {
-                getLocationOnScreen(screenLocation)
-                Point(it.x - screenLocation[0], it.y - screenLocation[1])
-            } ?: Point((safe.left + safe.right) / 2f, (safe.top + safe.bottom) / 2f)
-            val geometry = WheelGeometry.fitForTopAction(center, safe, radius, density)
+            val geometry = screenAnchor?.let {
+                // The full-screen host stays unscaled while the wheel animates around its pivot.
+                rootView.getLocationOnScreen(screenLocation)
+                val origin = Point(it.x - screenLocation[0], it.y - screenLocation[1])
+                WheelGeometry.atTouch(origin, safe, radius, density)
+            } ?: WheelGeometry.fitForTopAction(
+                Point((safe.left + safe.right) / 2f, (safe.top + safe.bottom) / 2f), safe, radius, density
+            )
             cachedGeometry = geometry
             cachedSettingsTarget = geometry.topActionTarget(safe, density)
         }

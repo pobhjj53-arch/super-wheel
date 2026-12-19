@@ -49,7 +49,6 @@ internal class NativeIconWheelController(
     private var host: TouchWindow? = null
     private var wheel: WheelOverlayView? = null
     private var anchor: Rect? = null
-    private var wheelCenter = Point(0f, 0f)
     private var screenLeft = 0f
     private var screenRight = 0f
     private var accessibilityWindowId: Int? = null
@@ -102,10 +101,7 @@ internal class NativeIconWheelController(
         if (destroyPending) return false
         screenLeft = screen.left.toFloat()
         screenRight = screen.right.toFloat()
-        if (anchor == bounds && host != null) {
-            wheelCenter = Point(target.centerX, target.centerY)
-            return true
-        }
+        if (anchor == bounds && host != null) return true
         if (isWheelOpen) return hasTouchWindow
         // A launcher animation may shift the same cell during a press.
         if (gesture.primaryPointer != null && anchor?.contains(bounds.centerX(), bounds.centerY()) == true) {
@@ -117,7 +113,6 @@ internal class NativeIconWheelController(
             gesture.setAttached(false)
         }
         anchor = bounds
-        wheelCenter = Point(target.centerX, target.centerY)
         setWindowBounds(bounds)
         host?.let {
             it.visibility = View.VISIBLE
@@ -203,7 +198,7 @@ internal class NativeIconWheelController(
             container.addView(view, FrameLayout.LayoutParams(-1, -1))
             wheel = view
         }
-        overlay.anchorAt(wheelCenter)
+        overlay.anchorAt(gesture.origin)
         overlay.bind(config, catalog)
         overlay.onCollapsed()
         expandedReady = false

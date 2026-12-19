@@ -42,7 +42,7 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
         return sectorInDirection(dx, dy, count)
     }
 
-    /** Keep the gesture relative to the initial finger, even when the wheel is clamped away from it. */
+    /** Resolve the swipe from the original down event throughout window expansion. */
     fun sectorForSwipe(
         start: Point, current: Point, count: Int, density: Float, screenLeft: Float, screenRight: Float
     ): Int? {
@@ -114,6 +114,21 @@ data class WheelGeometry(val center: Point, val radius: Float, val hubRatio: Flo
         private const val CAPSULE_TOUCH_PADDING = 16f
         private const val CAPSULE_GAP = 10f
         private const val CAPSULE_EDGE_MARGIN = 6f
+
+        /** Desktop long presses must never translate the hub away from the first pointer. */
+        fun atTouch(origin: Point, safe: Bounds, radius: Float, density: Float): WheelGeometry {
+            val horizontal = min(origin.x - safe.left, safe.right - origin.x)
+            val above = origin.y - safe.top
+            val below = safe.bottom - origin.y
+            // Let the glow overhang before shrinking the ring. At the very edge, keep the
+            // icons legible and accept clipping rather than moving the swipe origin.
+            val room = minOf(horizontal, above, below) - 2f * density
+            val ring = min(radius, room.coerceAtLeast(88f * density))
+            val reserve = (CAPSULE_HEIGHT + 2 * CAPSULE_TOUCH_PADDING + CAPSULE_GAP + CAPSULE_EDGE_MARGIN + 1) * density
+            val withLock = (maxOf(above, below) - reserve) / (1 + GLOW_OUTSET_RATIO)
+            val actual = if (withLock > 0f) min(ring, withLock) else ring
+            return WheelGeometry(origin, actual.coerceAtLeast(0f))
+        }
 
         fun fitForTopAction(anchor: Point, safe: Bounds, radius: Float, density: Float): WheelGeometry {
             val first = fitWithGlow(anchor, safe, radius, 13 * density)

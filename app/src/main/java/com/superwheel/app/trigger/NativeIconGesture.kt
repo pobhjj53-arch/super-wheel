@@ -12,7 +12,8 @@ internal class NativeIconGesture(touchSlop: Int) {
 
     private val slopSquared = touchSlop.toFloat() * touchSlop
     private var phase = Phase.IDLE
-    private var origin = Point(0f, 0f)
+    var origin = Point(0f, 0f)
+        private set
     private var holdAt = 0L
     private var pendingRelease: Release? = null
     var primaryPointer: Int? = null
