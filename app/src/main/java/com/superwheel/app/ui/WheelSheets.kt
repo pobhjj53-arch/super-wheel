@@ -1,7 +1,6 @@
 package com.superwheel.app.ui
 
 import android.graphics.Bitmap
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -18,16 +17,19 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -38,6 +40,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -49,7 +52,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -67,34 +72,42 @@ import java.util.Locale
 @Composable
 internal fun AppPickerSheet(
     catalog: AppCatalog,
+    slot: Int,
     selected: String?,
     loadIcon: suspend (InstalledApp) -> Bitmap?,
     onDismiss: () -> Unit,
     onPick: (String?) -> Unit
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    val installed = remember(catalog, query) {
-        val term = query.trim()
-        if (term.isEmpty()) catalog.installed else catalog.installed.filter {
+    val term = query.trim()
+    val favourites = remember(catalog, term.isEmpty()) {
+        if (term.isEmpty()) catalog.favourites.take(4) else emptyList()
+    }
+    val installed = remember(catalog, term) {
+        if (term.isEmpty()) catalog.installed.filterNot { it in favourites }
+        else catalog.installed.filter {
             it.label.contains(term, ignoreCase = true) || it.packageName.contains(term, ignoreCase = true)
         }
     }
-    val favourites = if (query.isBlank()) catalog.favourites.take(4) else emptyList()
-    val gridHeight = (LocalConfiguration.current.screenHeightDp * .51f).dp
+    val focus = LocalFocusManager.current
+    val grid = rememberLazyGridState()
+    LaunchedEffect(term) { grid.scrollToItem(0) }
+    val gridHeight = (LocalConfiguration.current.screenHeightDp * .54f).dp
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Sheet,
+        containerColor = Sheet.copy(alpha = .965f),
+        shape = RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp),
         contentColor = Ink,
         scrimColor = ModalScrim
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "选择扇区应用",
+                    "为第 ${slot} 格选择应用",
                     Modifier.weight(1f).semantics { heading() },
                     fontWeight = FontWeight.Bold,
-                    fontSize = 23.sp
+                    fontSize = 21.sp
                 )
                 TextButton(
                     onClick = { onPick(null) },
@@ -109,7 +122,13 @@ internal fun AppPickerSheet(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("搜索应用") },
+                placeholder = { Text("搜索应用名称或包名") },
+                trailingIcon = if (query.isEmpty()) null else {
+                    { IconButton(onClick = { query = "" }, modifier = Modifier.semantics {
+                        contentDescription = "清除搜索"
+                    }) { Glyph(Mark.CLOSE, MutedInk, Modifier.size(20.dp)) } }
+                },
+                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
                 singleLine = true,
                 leadingIcon = { Glyph(Mark.SEARCH, MutedInk, Modifier.size(22.dp)) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -123,8 +142,9 @@ internal fun AppPickerSheet(
             )
             Spacer(Modifier.height(12.dp))
             LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
-                modifier = Modifier.fillMaxWidth().heightIn(max = gridHeight),
+                columns = GridCells.Adaptive(69.dp),
+                state = grid,
+                modifier = Modifier.fillMaxWidth().height(gridHeight),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -134,17 +154,32 @@ internal fun AppPickerSheet(
                         AppCell(app, app.packageName == selected, loadIcon, catalog.revision) { onPick(app.packageName) }
                     }
                 }
-                item(span = { GridItemSpan(maxLineSpan) }) { PickerHeading("已安装应用") }
+                if (installed.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        PickerHeading(if (term.isEmpty()) "其他应用" else "搜索结果 · ${installed.size}")
+                    }
+                }
                 items(installed, key = { it.packageName }) { app ->
                     AppCell(app, app.packageName == selected, loadIcon, catalog.revision) { onPick(app.packageName) }
                 }
-                if (installed.isEmpty()) {
+                if (installed.isEmpty() && favourites.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(
-                            if (query.isBlank() && !catalog.isFullLoaded) "正在读取可启动应用…" else "找不到匹配的应用",
-                            Modifier.padding(12.dp),
-                            color = MutedInk
-                        )
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 34.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Glyph(Mark.SEARCH, MutedInk, Modifier.size(32.dp))
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                when {
+                                    !catalog.isFullLoaded -> "正在读取应用…"
+                                    term.isEmpty() -> "暂无可启动的应用"
+                                    else -> "没有找到匹配的应用"
+                                },
+                                color = MutedInk
+                            )
+                            if (term.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("查看全部应用") }
+                        }
                     }
                 }
             }
@@ -179,7 +214,7 @@ private fun AppCell(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 76.dp)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(if (selected) MintSelection else Color.Transparent)
             .selectable(selected, role = Role.RadioButton, onClick = onClick)
     ) {

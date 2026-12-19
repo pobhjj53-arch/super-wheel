@@ -60,15 +60,7 @@ class TransparentWheelActivity : ComponentActivity() {
                 finishWithoutAnimation()
             }
             onSector = { index ->
-                val config = wheelApp.config.value
-                val pkg = config.packages.getOrNull(index)?.takeIf { index in 0 until config.count }
-                if (pkg != null) {
-                    if (config.haptics) wheelConfirmHaptic()
-                    val activity = this@TransparentWheelActivity
-                    val app = wheelApp.pinnedCatalog.value.byPackage[pkg]
-                    val launched = if (app != null) AppLauncher.launch(activity, app) else AppLauncher.launch(activity, pkg)
-                    if (!launched) Toast.makeText(activity, AppLauncher.unavailableMessage(activity, pkg), Toast.LENGTH_SHORT).show()
-                }
+                launchSlot(index)
                 finishWithoutAnimation()
             }
         }
@@ -194,4 +186,14 @@ class TransparentWheelActivity : ComponentActivity() {
                 .putExtra(EXTRA_IN_APP_PREVIEW, fromAppPreview)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
+}
+
+/** Shared by the full-screen shortcut and the in-place settings preview. */
+internal fun WheelOverlayView.launchSlot(index: Int) {
+    val config = context.wheelApp.config.value
+    val pkg = config.packages.getOrNull(index)?.takeIf { index in 0 until config.count } ?: return
+    if (config.haptics) wheelConfirmHaptic()
+    val app = context.wheelApp.pinnedCatalog.value.byPackage[pkg]
+    val launched = if (app != null) AppLauncher.launch(context, app) else AppLauncher.launch(context, pkg)
+    if (!launched) Toast.makeText(context, AppLauncher.unavailableMessage(context, pkg), Toast.LENGTH_SHORT).show()
 }

@@ -21,7 +21,6 @@ import com.superwheel.app.data.update.ReleaseInfo
 import com.superwheel.app.data.update.UpdateCheckResult
 import com.superwheel.app.data.update.UpdateManager
 import com.superwheel.app.trigger.WheelAccessibilityService
-import com.superwheel.app.wheel.TransparentWheelActivity
 import com.superwheel.app.wheelApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +45,7 @@ class MainActivity : ComponentActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var updateManager: UpdateManager
     private var updateState by mutableStateOf(UpdateUiState())
+    private var tryingWheel by mutableStateOf(false)
     private var pickerVisible by mutableStateOf(false)
     private var installing by mutableStateOf(false)
     private var downloadJob: Job? = null
@@ -78,14 +78,9 @@ class MainActivity : ComponentActivity() {
                     anchorStatus = anchorStatus,
                     updateState = if (pendingApkPath == null) updateState else updateState.copy(showDialog = false),
                     onOpenAccessibility = { openExternalUrlIntent(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                    onTry = {
-                        startActivity(
-                            TransparentWheelActivity.intent(
-                                this,
-                                fromAppPreview = true
-                            )
-                        )
-                    },
+                    tryingWheel = tryingWheel,
+                    onTry = { tryingWheel = true },
+                    onEndTry = { tryingWheel = false },
                     onOpenPicker = {
                         wheelApp.openPicker()
                         pickerVisible = true
@@ -144,7 +139,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        closePicker()
+        tryingWheel = false
+        pickerVisible = false
+        wheelApp.releasePicker()
         super.onStop()
     }
 

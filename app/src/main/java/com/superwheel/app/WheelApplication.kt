@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -41,6 +42,7 @@ class WheelApplication : Application() {
     private var pinnedPackages = emptySet<String>()
     private var pickerJob: Job? = null
     private var pickerSession: Any? = null
+    private var releaseJob: Job? = null
     private var pickerRevision = 0L
     private val pickerIconLoads = Dispatchers.IO.limitedParallelism(4)
 
@@ -58,7 +60,7 @@ class WheelApplication : Application() {
                     removePinned(pkg)
                     if (intent.action != Intent.ACTION_PACKAGE_REMOVED) loadPinned(pkg)
                 }
-                if (pickerSession != null) reloadPicker()
+                invalidatePicker()
             }
         }, IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -100,7 +102,7 @@ class WheelApplication : Application() {
         for (pkg in removed) pinnedJobs.remove(pkg)?.cancel()
         val retained = pinnedState.value.installed.filter { it.packageName in next }
         if (retained.size != pinnedState.value.installed.size) pinnedState.value = AppCatalog(retained, emptyList())
-        if (pickerSession == null) AppCatalog.retainIcons(next)
+        if (pickerSession == null && releaseJob == null) AppCatalog.retainIcons(next)
         for (pkg in added) loadPinned(pkg)
     }
 
@@ -122,7 +124,18 @@ class WheelApplication : Application() {
 
     fun openPicker() {
         if (pickerSession != null) return
-        reloadPicker()
+        releaseJob?.cancel()
+        releaseJob = null
+        if (pickerState.value.isFullLoaded) pickerSession = Any() else reloadPicker()
+    }
+
+    private fun invalidatePicker() {
+        if (pickerSession == null) releasePicker() else reloadPicker()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        invalidatePicker()
     }
 
     private fun reloadPicker() {
@@ -136,9 +149,25 @@ class WheelApplication : Application() {
     }
 
     fun closePicker() {
+        if (pickerSession == null) return
+        endSession()
+        // Rebinding several slots in a row should only query PackageManager once.
+        releaseJob = scope.launch {
+            delay(20_000)
+            releasePicker()
+        }
+    }
+
+    private fun endSession() {
         pickerSession = null
         pickerJob?.cancel()
         pickerJob = null
+    }
+
+    fun releasePicker() {
+        releaseJob?.cancel()
+        releaseJob = null
+        endSession()
         pickerState.value = AppCatalog.Empty
         AppCatalog.retainIcons(pinnedPackages)
         for (app in pinnedState.value.installed) AppCatalog.cacheIcon(app.packageName, app.icon)
@@ -157,7 +186,9 @@ class WheelApplication : Application() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_UI_HIDDEN) closePicker()
+        if (level >= TRIM_MEMORY_UI_HIDDEN || (level >= TRIM_MEMORY_RUNNING_LOW && pickerSession == null)) {
+            releasePicker()
+        }
     }
 }
 

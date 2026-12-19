@@ -45,6 +45,7 @@ internal class NativeIconWheelController(
     private val windowManager = service.getSystemService(WindowManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private val gesture = NativeIconGesture(ViewConfiguration.get(service).scaledTouchSlop)
+    private val resolveSector: (Point, Point) -> Int? = ::sectorAt
     private var host: TouchWindow? = null
     private var wheel: WheelOverlayView? = null
     private var anchor: Rect? = null
@@ -101,6 +102,10 @@ internal class NativeIconWheelController(
         screenRight = screen.right.toFloat()
         if (anchor == bounds && host != null) return true
         if (isWheelOpen) return hasTouchWindow
+        // A launcher animation may shift the same cell during a press.
+        if (gesture.primaryPointer != null && anchor?.contains(bounds.centerX(), bounds.centerY()) == true) {
+            return true
+        }
         if (gesture.primaryPointer != null) {
             // Do not let a moving launcher icon inherit the original pointer's press.
             handler.removeCallbacks(hold)
@@ -389,23 +394,27 @@ internal class NativeIconWheelController(
                     val primaryIndex = event.findPointerIndex(pointer)
                     if (primaryIndex < 0) return
                     // Check coalesced samples too, so a brief excursion cannot turn into a long press.
-                    if (gesture.isHoldingForWheel) {
+                    val wasHolding = gesture.isHoldingForWheel
+                    if (wasHolding && event.historySize > 0) {
+                        val offsetX = event.rawX - event.x
+                        val offsetY = event.rawY - event.y
                         for (sample in 0 until event.historySize) {
-                            val offsetX = event.rawX - event.x
-                            val offsetY = event.rawY - event.y
                             val point = Point(event.getHistoricalX(primaryIndex, sample) + offsetX,
                                 event.getHistoricalY(primaryIndex, sample) + offsetY)
-                            gesture.move(pointer, point, ::sectorAt)
+                            gesture.move(pointer, point, resolveSector)
                             if (!gesture.isHoldingForWheel) break
                         }
                     }
-                    val selection = gesture.move(pointer, event.screenPoint(primaryIndex), ::sectorAt)
+                    val selection = gesture.move(pointer, event.screenPoint(primaryIndex), resolveSector)
                     if (isWheelOpen) wheel?.aim(selection, haptic = true)
-                    if (!gesture.isHoldingForWheel) handler.removeCallbacks(hold)
+                    if (wasHolding && !gesture.isHoldingForWheel) handler.removeCallbacks(hold)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     val hitsLock = expandedReady && !closing && wheel?.hitTopAction(event.screenPoint(index)) == true
-                    if (gesture.secondaryDown(event.getPointerId(index), hitsLock) == Action.LOCK) wheel?.aim(null)
+                    if (gesture.secondaryDown(event.getPointerId(index), hitsLock) == Action.LOCK) {
+                        wheel?.showLockPending()
+                        if (config.haptics) wheel?.wheelConfirmHaptic()
+                    }
                     if (!gesture.isHoldingForWheel) handler.removeCallbacks(hold)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
@@ -413,7 +422,7 @@ internal class NativeIconWheelController(
                     if (lifted == gesture.primaryPointer) handler.removeCallbacks(hold)
                     if (closing) return
                     val result = gesture.up(lifted, event.screenPoint(index), event.eventTime,
-                        hasRemainingPointers = event.actionMasked == MotionEvent.ACTION_POINTER_UP, ::sectorAt)
+                        hasRemainingPointers = event.actionMasked == MotionEvent.ACTION_POINTER_UP, resolveSector)
                     if (result.action != Action.NONE || event.actionMasked == MotionEvent.ACTION_UP) finishGesture(result)
                 }
                 MotionEvent.ACTION_CANCEL -> {

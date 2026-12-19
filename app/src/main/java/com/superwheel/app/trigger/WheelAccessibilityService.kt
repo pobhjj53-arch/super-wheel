@@ -9,6 +9,11 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.widget.TextView
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -60,6 +65,20 @@ class WheelAccessibilityService : AccessibilityService() {
     private var screenInteractive = false
     private val appName by lazy { getString(R.string.app_name) }
 
+    // Probe before the trailing debounce, then recheck as Launcher finishes animating.
+    private val recovery = listOf(40L, 90L, 150L, 220L, 340L, 600L, 1100L).map { delay ->
+        delay to Runnable {
+            if (screenInteractive && trackingAllowed()) syncAnchor(refresh = true)
+        }
+    }
+    private var recoveringUntil = 0L
+
+    private var lockNotice: TextView? = null
+    private val removeNotice = Runnable {
+        lockNotice?.let { getSystemService(WindowManager::class.java).removeView(it) }
+        lockNotice = null
+    }
+
     private val sync = Runnable {
         syncAt = Long.MAX_VALUE
         homeSettle.reset()
@@ -70,6 +89,7 @@ class WheelAccessibilityService : AccessibilityService() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    dismissNotice()
                     screenInteractive = false
                     cancelSync()
                     scrollSettlesAt = 0L
@@ -128,6 +148,7 @@ class WheelAccessibilityService : AccessibilityService() {
                 config = next
                 if (next.wheelLocked) lockPending = false
                 controller?.bind(next, wheelApp.pinnedCatalog.value)
+                if (!next.wheelLocked) dismissNotice()
                 if (trackingChanged) syncNow()
             }
         }
@@ -144,11 +165,14 @@ class WheelAccessibilityService : AccessibilityService() {
                 if (overlay.ownsAccessibilityWindow(event.windowId)) return
                 if (homePackage == null) homePackage = defaultHome()
                 val pkg = event.packageName?.toString()
-                if (pkg != null && pkg != homePackage) {
+                if (pkg != null && pkg != homePackage && !isVerifiedHome()) {
+                    launchSettlesAt = 0L
+                    cancelSync()
                     clearAnchor(onHome = false)
-                } else if (overlay.hasTouchWindow && !isVerifiedHome()) {
-                    clearAnchor(onHome = false)
+                    scheduleSync()
+                    return
                 }
+                if (overlay.hasTouchWindow && !isVerifiedHome()) clearAnchor(onHome = false)
                 scheduleHomeSync()
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
@@ -163,6 +187,11 @@ class WheelAccessibilityService : AccessibilityService() {
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 if (homePackage == null || event.packageName?.toString() != homePackage || overlay.isWheelOpen) return
+                // Launcher3 also reports a scroll as the workspace animates back into focus.
+                if (SystemClock.uptimeMillis() < recoveringUntil && isVerifiedHome()) {
+                    syncAnchor(refresh = true)
+                    return
+                }
                 scrollSettlesAt = SystemClock.uptimeMillis() + SCROLL_SETTLE_MS
                 clearAnchor(onHome = mutableStatus.value.onHome)
                 postSyncAt(maxOf(scrollSettlesAt, launchSettlesAt, homeSettle.dueAt))
@@ -171,7 +200,7 @@ class WheelAccessibilityService : AccessibilityService() {
                 if (homePackage != null && event.packageName?.toString() == homePackage && !overlay.isWheelOpen &&
                     affectsIcon(event.contentChangeTypes) && SystemClock.uptimeMillis() >= scrollSettlesAt
                 ) {
-                    scheduleSync()
+                    if (!overlay.hasTouchWindow) scheduleHomeSync() else scheduleSync()
                 }
             }
         }
@@ -202,6 +231,7 @@ class WheelAccessibilityService : AccessibilityService() {
     }
 
     private fun stopTracking() {
+        dismissNotice()
         cancelSync()
         scope?.cancel()
         scope = null
@@ -224,7 +254,16 @@ class WheelAccessibilityService : AccessibilityService() {
     }
 
     private fun scheduleHomeSync() {
-        homeSettle.onTransition(SystemClock.uptimeMillis())
+        val now = SystemClock.uptimeMillis()
+        if (controller?.hasTouchWindow == false) {
+            if (now >= recoveringUntil) {
+                recoveringUntil = now + recovery.last().first
+                recovery.forEach { (delay, check) -> handler.postDelayed(check, delay) }
+            }
+            // Never debounce the first verified HOME frame behind a previous app's events.
+            syncAnchor(refresh = true)
+        }
+        homeSettle.onTransition(now)
         postSyncAt(maxOf(homeSettle.dueAt, scrollSettlesAt, launchSettlesAt))
     }
 
@@ -236,6 +275,8 @@ class WheelAccessibilityService : AccessibilityService() {
     }
 
     private fun cancelSync() {
+        recovery.forEach { handler.removeCallbacks(it.second) }
+        recoveringUntil = 0L
         handler.removeCallbacks(sync)
         syncAt = Long.MAX_VALUE
         homeSettle.reset()
@@ -246,7 +287,7 @@ class WheelAccessibilityService : AccessibilityService() {
         syncAnchor()
     }
 
-    private fun syncAnchor() {
+    private fun syncAnchor(refresh: Boolean = false) {
         val overlay = controller ?: return
         if (!screenInteractive || !trackingAllowed()) {
             overlay.destroyWindow()
@@ -267,6 +308,7 @@ class WheelAccessibilityService : AccessibilityService() {
             }
             if (overlay.isWheelOpen) return
             val screen = screenBounds()
+            if (refresh) root.refresh()
             val bounds = findIconBounds(root, screen)
             if (bounds == null) clearAnchor(onHome = true)
             else publish(onHome = true, iconFound = overlay.attach(bounds, screen))
@@ -312,8 +354,9 @@ class WheelAccessibilityService : AccessibilityService() {
         var active: AccessibilityNodeInfo? = null
         var returnedRoot: AccessibilityNodeInfo? = null
         try {
-            val app = windowList.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-                .maxByOrNull { it.layer } ?: return null
+            // A closing app can remain above Launcher until the exit animation ends.
+            val apps = windowList.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            val app = apps.firstOrNull { it.isFocused } ?: apps.maxByOrNull { it.layer } ?: return null
             // Status/navigation bars are non-focused. The notification shade, system dialogs and IME are not.
             if (windowList.any { window ->
                     window.layer > app.layer && (
@@ -326,9 +369,12 @@ class WheelAccessibilityService : AccessibilityService() {
             val activeId = active?.windowId
             val fromOwnOverlay = controller?.hasTouchWindow == true && active?.packageName?.toString() == packageName &&
                 windowList.any { it.id == activeId && it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
-            if (!fromOwnOverlay && (activeId != app.id || active?.packageName?.toString() != home)) return null
-            // Some versions report our touch window as active during a gesture. Verify the app beneath it.
-            val root = if (fromOwnOverlay) app.root ?: return null else active ?: return null
+            // Focus may switch before the active accessibility root on a fast return.
+            val root = when {
+                activeId == app.id -> active ?: return null
+                fromOwnOverlay || app.isFocused -> app.root ?: return null
+                else -> return null
+            }
             if (root.packageName?.toString() == home) {
                 returnedRoot = root
                 return root
@@ -371,7 +417,8 @@ class WheelAccessibilityService : AccessibilityService() {
                 val width = minOf(hit.width(), (84 * density).roundToInt())
                 val height = minOf(hit.height(), (96 * density).roundToInt())
                 val left = hit.centerX() - width / 2
-                val top = hit.centerY() - height / 2
+                val offset = iconCaptionOffset(hit.width(), hit.height(), density, !node.text.isNullOrEmpty())
+                val top = (hit.centerY() - offset - height / 2).coerceAtLeast(screen.top)
                 return Rect(left, top, left + width, top + height)
             }
         } finally {
@@ -406,13 +453,54 @@ class WheelAccessibilityService : AccessibilityService() {
         serviceScope.launch {
             try {
                 wheelApp.preferences.setWheelLocked(true)
-                Toast.makeText(this@WheelAccessibilityService, R.string.wheel_locked_notice, Toast.LENGTH_SHORT).show()
+                showLockNotice()
             } catch (error: IOException) {
                 Log.w("WheelAccessibility", "Could not save lock", error)
                 lockPending = false
                 syncNow()
                 Toast.makeText(this@WheelAccessibilityService, R.string.wheel_lock_failed, Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    private fun dismissNotice() {
+        handler.removeCallbacks(removeNotice)
+        removeNotice.run()
+    }
+
+    private fun showLockNotice() {
+        if (!screenInteractive || keyguard.isKeyguardLocked) return
+        dismissNotice()
+        val dp = resources.displayMetrics.density
+        val notice = TextView(this).apply {
+            setText(R.string.lock_confirmation)
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding((22 * dp).toInt(), (12 * dp).toInt(), (22 * dp).toInt(), (12 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 28 * dp
+                setColor(0xF0066559.toInt())
+            }
+            elevation = 6 * dp
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = (84 * dp).roundToInt()
+            title = "Super Wheel lock confirmation"
+        }
+        try {
+            getSystemService(WindowManager::class.java).addView(notice, params)
+            lockNotice = notice
+            handler.postDelayed(removeNotice, 1800L)
+        } catch (error: WindowManager.BadTokenException) {
+            Toast.makeText(this, R.string.wheel_locked_notice, Toast.LENGTH_SHORT).show()
         }
     }
 
