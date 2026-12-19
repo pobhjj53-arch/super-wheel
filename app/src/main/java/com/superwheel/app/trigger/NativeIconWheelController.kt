@@ -49,6 +49,7 @@ internal class NativeIconWheelController(
     private var host: TouchWindow? = null
     private var wheel: WheelOverlayView? = null
     private var anchor: Rect? = null
+    private var wheelCenter = Point(0f, 0f)
     private var screenLeft = 0f
     private var screenRight = 0f
     private var accessibilityWindowId: Int? = null
@@ -96,11 +97,15 @@ internal class NativeIconWheelController(
         wheel?.bind(config, catalog)
     }
 
-    fun attach(bounds: Rect, screen: Rect): Boolean {
+    fun attach(target: IconTarget, screen: Rect): Boolean {
+        val bounds = Rect(target.left, target.top, target.right, target.bottom)
         if (destroyPending) return false
         screenLeft = screen.left.toFloat()
         screenRight = screen.right.toFloat()
-        if (anchor == bounds && host != null) return true
+        if (anchor == bounds && host != null) {
+            wheelCenter = Point(target.centerX, target.centerY)
+            return true
+        }
         if (isWheelOpen) return hasTouchWindow
         // A launcher animation may shift the same cell during a press.
         if (gesture.primaryPointer != null && anchor?.contains(bounds.centerX(), bounds.centerY()) == true) {
@@ -111,7 +116,8 @@ internal class NativeIconWheelController(
             handler.removeCallbacks(hold)
             gesture.setAttached(false)
         }
-        anchor = Rect(bounds)
+        anchor = bounds
+        wheelCenter = Point(target.centerX, target.centerY)
         setWindowBounds(bounds)
         host?.let {
             it.visibility = View.VISIBLE
@@ -180,7 +186,7 @@ internal class NativeIconWheelController(
 
     private fun expand() {
         val container = host ?: return
-        val bounds = anchor ?: return
+        if (anchor == null) return
         val overlay = wheel ?: WheelOverlayView(service, topAction = TopAction.LOCK).also { view ->
             view.drawScrim = false
             view.onDismiss = { shrink() }
@@ -197,7 +203,7 @@ internal class NativeIconWheelController(
             container.addView(view, FrameLayout.LayoutParams(-1, -1))
             wheel = view
         }
-        overlay.anchorAt(Point(bounds.exactCenterX(), bounds.exactCenterY()))
+        overlay.anchorAt(wheelCenter)
         overlay.bind(config, catalog)
         overlay.onCollapsed()
         expandedReady = false

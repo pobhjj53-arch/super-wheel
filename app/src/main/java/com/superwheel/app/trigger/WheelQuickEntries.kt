@@ -43,7 +43,8 @@ class WheelTileService : TileService() {
         if (Build.VERSION.SDK_INT >= 34) {
             startActivityAndCollapse(wheelPendingIntent(this))
         } else {
-            @Suppress("DEPRECATION")
+            // The PendingIntent overload is unavailable before API 34.
+            @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated")
             startActivityAndCollapse(TransparentWheelActivity.intent(this))
         }
     }

@@ -218,6 +218,8 @@ class WheelAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         cancelSync()
         clearAnchor(onHome = false)
+        // An interruption stops current feedback, but does not disable desktop gestures.
+        if (screenInteractive && trackingAllowed()) scheduleHomeSync()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -253,13 +255,15 @@ class WheelAccessibilityService : AccessibilityService() {
         if (at < syncAt) postSyncAt(at)
     }
 
+    private fun scheduleRecovery() {
+        recoveringUntil = SystemClock.uptimeMillis() + recovery.last().first
+        recovery.forEach { (delay, check) -> handler.postDelayed(check, delay) }
+    }
+
     private fun scheduleHomeSync() {
         val now = SystemClock.uptimeMillis()
         if (controller?.hasTouchWindow == false) {
-            if (now >= recoveringUntil) {
-                recoveringUntil = now + recovery.last().first
-                recovery.forEach { (delay, check) -> handler.postDelayed(check, delay) }
-            }
+            if (now >= recoveringUntil) scheduleRecovery()
             // Never debounce the first verified HOME frame behind a previous app's events.
             syncAnchor(refresh = true)
         }
@@ -284,7 +288,7 @@ class WheelAccessibilityService : AccessibilityService() {
 
     private fun syncNow() {
         cancelSync()
-        syncAnchor()
+        if (screenInteractive && trackingAllowed()) scheduleHomeSync() else syncAnchor()
     }
 
     private fun syncAnchor(refresh: Boolean = false) {
@@ -310,8 +314,14 @@ class WheelAccessibilityService : AccessibilityService() {
             val screen = screenBounds()
             if (refresh) root.refresh()
             val bounds = findIconBounds(root, screen)
-            if (bounds == null) clearAnchor(onHome = true)
-            else publish(onHome = true, iconFound = overlay.attach(bounds, screen))
+            val attached = bounds != null && overlay.attach(bounds, screen)
+            if (attached) {
+                publish(onHome = true, iconFound = true)
+            } else {
+                clearAnchor(onHome = true)
+                // The launcher may repopulate its tree without another content event.
+                if (!refresh && SystemClock.uptimeMillis() >= recoveringUntil) scheduleRecovery()
+            }
         } finally {
             root?.release()
         }
@@ -401,7 +411,7 @@ class WheelAccessibilityService : AccessibilityService() {
             }
         }
 
-    private fun findIconBounds(root: AccessibilityNodeInfo, screen: Rect): Rect? {
+    private fun findIconBounds(root: AccessibilityNodeInfo, screen: Rect): IconTarget? {
         val density = resources.displayMetrics.density
         val minPx = (32 * density).roundToInt()
         val matches = root.findAccessibilityNodeInfosByText(appName)
@@ -413,13 +423,7 @@ class WheelAccessibilityService : AccessibilityService() {
                 val hit = Rect()
                 node.getBoundsInScreen(hit)
                 if (!screen.contains(hit) || hit.width() < minPx || hit.height() < minPx) continue
-                // Launcher accessibility bounds may span an entire cell. Leave neighboring cells uncovered.
-                val width = minOf(hit.width(), (84 * density).roundToInt())
-                val height = minOf(hit.height(), (96 * density).roundToInt())
-                val left = hit.centerX() - width / 2
-                val offset = iconCaptionOffset(hit.width(), hit.height(), density, !node.text.isNullOrEmpty())
-                val top = (hit.centerY() - offset - height / 2).coerceAtLeast(screen.top)
-                return Rect(left, top, left + width, top + height)
+                return iconTarget(hit.left, hit.top, hit.width(), hit.height(), density, !node.text.isNullOrEmpty())
             }
         } finally {
             matches.forEach { it.release() }

@@ -58,6 +58,25 @@ class WheelPreferencesTest {
     }
 
     @Test
+    fun unlockingEnablesDesktopHoldAndPreservesBindings() = runBlocking {
+        val state = MutableStateFlow(preferencesOf())
+        val store = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = state
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                transform(state.value).also { state.value = it }
+        }
+        val preferences = WheelPreferences(store)
+        preferences.setSlot(0, "app")
+        preferences.setEnabled(false)
+        preferences.setWheelLocked(true)
+        preferences.unlockDesktopWheel()
+        val restored = WheelPreferences(store).readCurrent()
+        assertFalse(restored.wheelLocked)
+        assertTrue(restored.enabled)
+        assertEquals("app", restored.packages.first())
+    }
+
+    @Test
     fun existingSavedStylesKeepTheirAppearanceAndDefaultToHapticsOn() = runBlocking {
         for (style in listOf(WheelStyle.LIGHT, WheelStyle.DARK, WheelStyle.NEON)) {
             val stored = preferencesOf(stringPreferencesKey("style") to style.name)

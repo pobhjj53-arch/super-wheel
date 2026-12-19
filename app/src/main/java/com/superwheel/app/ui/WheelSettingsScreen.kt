@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -41,7 +40,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -56,6 +56,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,7 +80,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -214,7 +214,29 @@ internal fun WheelSettingsScreen(
 
     var panel by rememberSaveable { mutableIntStateOf(0) }
     val locked = config.wheelLocked || anchorStatus.locked
-    val needsSetup = locked || !anchorStatus.serviceConnected || !config.enabled
+    var confirmLock by rememberSaveable { mutableStateOf(false) }
+    val connected = anchorStatus.serviceConnected
+    val unlock = { save { preferences.unlockDesktopWheel() } }
+    val actionLabel = when {
+        locked -> "解锁"
+        !connected -> "去授权"
+        !config.enabled -> "开启"
+        else -> "锁定"
+    }
+    if (confirmLock && !locked) {
+        AlertDialog(
+            onDismissRequest = { confirmLock = false },
+            title = { Text("锁定轮盘？") },
+            text = { Text("锁定后，长按桌面图标会移动图标。点首页右下角的「解锁」可恢复轮盘。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLock = false
+                    save { preferences.setWheelLocked(true) }
+                }) { Text("锁定轮盘") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLock = false }) { Text("取消") } }
+        )
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = Paper) {
         FlowBackground()
         BoxWithConstraints(contentAlignment = Alignment.Center) {
@@ -254,23 +276,39 @@ internal fun WheelSettingsScreen(
                                 }
                         }
                         Spacer(Modifier.width(12.dp))
-                        GlassButton(Mark.PLAY, "体验轮盘", onTry, 64.dp)
+                        Column(
+                            Modifier.width(76.dp).heightIn(min = 64.dp).clip(RoundedCornerShape(26.dp))
+                                .background(if (locked) Color(0xFFFFE8AF) else Sheet)
+                                .border(1.dp, Color.White.copy(alpha = .65f), RoundedCornerShape(26.dp))
+                                .clickable(role = Role.Button) {
+                                    when {
+                                        locked -> unlock()
+                                        !connected -> onOpenAccessibility()
+                                        !config.enabled -> save { preferences.setEnabled(true) }
+                                        else -> confirmLock = true
+                                    }
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            val color = if (locked) Color(0xFF603900) else Accent
+                            Glyph(if (locked) Mark.UNLOCK else Mark.LOCK, color, Modifier.size(22.dp))
+                            Text(actionLabel, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = color)
+                        }
                     }
                     val hint = when {
-                        locked -> "轮盘已锁定 · 点此解锁"
-                        needsSetup -> "点此开启桌面手势"
+                        locked -> "轮盘已锁定 · 解锁后可长按展开"
+                        !connected -> "请开启超级轮盘无障碍服务"
+                        !config.enabled -> "桌面手势已关闭 · 点右侧开启"
                         updateState.availableRelease != null -> "发现新版本 · 点此查看"
-                        else -> "轻点图标编辑 · 点中心体验轮盘"
+                        else -> "长按桌面图标展开 · 滑向应用后松手"
                     }
+                    val updateLink = !locked && connected && config.enabled && updateState.availableRelease != null
                     Text(hint, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                        modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) {
-                            when {
-                                locked -> save { preferences.setWheelLocked(false) }
-                                needsSetup -> panel = 3
-                                updateState.availableRelease != null -> onOpenUpdateDialog()
-                                else -> onTry()
-                            }
-                        }.padding(horizontal = 16.dp, vertical = 14.dp))
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                            .then(if (updateLink) Modifier.clickable(role = Role.Button, onClick = onOpenUpdateDialog) else Modifier)
+                            .padding(horizontal = 8.dp, vertical = 14.dp))
                 }
             }
             if (tryingWheel) WheelDemo(config, apps, onEndTry)
@@ -303,61 +341,55 @@ internal fun WheelSettingsScreen(
                     }
                 }
                 if (panel == 3 || panel == 4) {
-                DesktopStatusCard(
-                    config = config,
-                    status = anchorStatus,
-                    onOpenAccessibility = onOpenAccessibility,
-                    onEnable = { save { preferences.setEnabled(it) } },
-                    onUnlock = { save { preferences.setWheelLocked(false) } }
-                )
-
+                    DesktopStatusCard(
+                        config = config,
+                        status = anchorStatus,
+                        onOpenAccessibility = onOpenAccessibility,
+                        onEnable = { save { preferences.setEnabled(it) } },
+                        onUnlock = unlock
+                    )
                 }
                 if (panel == 3) {
-                SectionHeader("交互设置", Mark.TOUCH)
-                SettingsCard {
-                    HoldDurationRow(config.holdMs) { duration ->
-                        save { preferences.setHoldMs(duration) }
+                    SectionHeader("交互设置", Mark.TOUCH)
+                    SettingsCard {
+                        HoldDurationRow(config.holdMs) { duration ->
+                            save { preferences.setHoldMs(duration) }
+                        }
+                        Rule()
+                        SettingSwitch("触觉反馈", "展开、滑选及确认时振动", config.haptics) {
+                            save { preferences.setHaptics(it) }
+                        }
+                        Rule()
+                        Column(Modifier.padding(vertical = 10.dp)) {
+                            Label("其他启动方式")
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "添加桌面微件或快捷设置磁贴，无需开启无障碍服务。锁定轮盘或关闭手势后，长按桌面图标也能打开快捷菜单。",
+                                color = MutedInk,
+                                style = MaterialTheme.typography.bodySmall,
+                                lineHeight = 18.sp
+                            )
+                        }
                     }
-                    Rule()
-                    SettingSwitch("触觉反馈", "展开、滑选及确认时振动", config.haptics) {
-                        save { preferences.setHaptics(it) }
-                    }
-                    Rule()
-                    SettingSwitch("锁定轮盘", "锁定后可拖动桌面图标，也可在轮盘展开时用另一根手指点「锁定」", config.wheelLocked) {
-                        save { preferences.setWheelLocked(it) }
-                    }
-                    Rule()
-                    Column(Modifier.padding(vertical = 10.dp)) {
-                        Label("其他启动方式")
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            "添加桌面微件或快捷设置磁贴，无需开启无障碍服务。锁定轮盘或关闭手势后，长按桌面图标也能打开快捷菜单。",
-                            color = MutedInk,
-                            style = MaterialTheme.typography.bodySmall,
-                            lineHeight = 18.sp
-                        )
-                    }
-                }
-
                 }
                 if (panel == 4) {
-                SectionHeader("关于与在线更新", Mark.INFO)
-                SettingsCard {
-                    InfoRow("当前版本", "v${BuildConfig.VERSION_NAME}")
-                    Rule()
-                    LinkRow(
-                        title = "GitHub 开源仓库",
-                        detail = "${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
-                        onClick = { onOpenUrl(UpdateManager.REPOSITORY_URL) }
-                    )
-                    Rule()
-                    UpdateCheckRow(
-                        updateState = updateState,
-                        onClick = {
-                            if (updateState.availableRelease != null) onOpenUpdateDialog() else onCheckUpdate()
-                        }
-                    )
-                }
+                    SectionHeader("关于与在线更新", Mark.INFO)
+                    SettingsCard {
+                        InfoRow("当前版本", "v${BuildConfig.VERSION_NAME}")
+                        Rule()
+                        LinkRow(
+                            title = "GitHub 开源仓库",
+                            detail = "${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}",
+                            onClick = { onOpenUrl(UpdateManager.REPOSITORY_URL) }
+                        )
+                        Rule()
+                        UpdateCheckRow(
+                            updateState = updateState,
+                            onClick = {
+                                if (updateState.availableRelease != null) onOpenUpdateDialog() else onCheckUpdate()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -463,12 +495,12 @@ private fun WheelDemo(config: WheelConfig, apps: AppCatalog, onDismiss: () -> Un
 }
 
 @Composable
-private fun GlassButton(mark: Mark, label: String, action: () -> Unit, size: Dp = 48.dp) {
-    Box(Modifier.size(size).clip(CircleShape).background(Sheet.copy(alpha = if (mark == Mark.PLAY) .98f else .52f))
+private fun GlassButton(mark: Mark, label: String, action: () -> Unit) {
+    Box(Modifier.size(48.dp).clip(CircleShape).background(Sheet.copy(alpha = .52f))
         .border(1.dp, Color.White.copy(alpha = .72f), CircleShape)
         .clickable(role = Role.Button, onClick = action).semantics { contentDescription = label },
         contentAlignment = Alignment.Center) {
-        Glyph(mark, if (mark == Mark.PLAY) Accent else Ink, Modifier.size(22.dp))
+        Glyph(mark, Ink, Modifier.size(22.dp))
     }
 }
 
@@ -908,7 +940,7 @@ internal fun AppIcon(bitmap: Bitmap?, size: Dp) {
     else Box(Modifier.size(size).background(Well, CircleShape))
 }
 
-internal enum class Mark { GRID, EXPAND, STYLE, SEARCH, PLUS, PENCIL, CHEVRON, CHECK, PLAY, CLOSE, TUNE, INFO, TOUCH }
+internal enum class Mark { LOCK, UNLOCK, GRID, EXPAND, STYLE, SEARCH, PLUS, PENCIL, CHEVRON, CHECK, PLAY, CLOSE, TUNE, INFO, TOUCH }
 
 @Composable
 internal fun Glyph(mark: Mark, color: Color, modifier: Modifier = Modifier) {
@@ -918,6 +950,15 @@ internal fun Glyph(mark: Mark, color: Color, modifier: Modifier = Modifier) {
         fun line(x: Float, y: Float, toX: Float, toY: Float) =
             drawLine(color, p(x, y), p(toX, toY), s * .085f, StrokeCap.Round)
         when (mark) {
+            Mark.LOCK, Mark.UNLOCK -> {
+                val outline = androidx.compose.ui.graphics.drawscope.Stroke(.078f*s, cap = StrokeCap.Round)
+                drawRoundRect(color, p(.17f,.43f), Size(.66f*s,.48f*s), CornerRadius(.095f*s), style = outline)
+                val left = if (mark == Mark.UNLOCK) .34f else .28f
+                drawArc(color, 180f, 180f, false, p(left,.07f), Size(.44f*s,.44f*s), style = outline)
+                line(left,.29f,left,.43f)
+                if (mark == Mark.LOCK) line(.72f,.29f,.72f,.43f)
+                line(.5f,.62f,.5f,.72f)
+            }
             Mark.GRID -> for (x in listOf(.08f,.57f)) for (y in listOf(.08f,.57f)) {
                 drawRoundRect(color, p(x,y), Size(s*.35f,s*.35f), CornerRadius(.07f*s),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(.075f*s))

@@ -102,6 +102,13 @@ class WheelPreferences internal constructor(private val store: DataStore<Prefere
     suspend fun setLabels(value: Boolean) = set(labels, value)
     suspend fun setHaptics(value: Boolean) = set(haptics, value)
     suspend fun setEnabled(value: Boolean) = set(enabled, value)
+    suspend fun unlockDesktopWheel() {
+        store.edit {
+            it[wheelLocked] = false
+            it[enabled] = true
+        }
+    }
+
     suspend fun setWheelLocked(value: Boolean) = set(wheelLocked, value)
     suspend fun setHoldMs(value: Int) = set(holdMs, value)
 

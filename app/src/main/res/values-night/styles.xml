@@ -1,11 +1,11 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Theme.SuperWheel" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0C1717</item>
         <item name="android:statusBarColor">#0C1717</item>
         <item name="android:navigationBarColor">#0C1717</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="29">false</item>
         <item name="android:colorAccent">#4DD6B5</item>
     </style>
 </resources>
